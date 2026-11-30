@@ -79,13 +79,27 @@ skipOn(Cypress.env('TIDB_VERSION') !== 'latest', () => {
         { fixture: 'topsql_instance:end=1641934800&start=1641916800.json' }
       )
 
-      // clear the user preference before visit top sql page
-      cy.window().then((win) => win.sessionStorage.clear())
-      cy.visit(this.uri.topsql)
+      cy.visit(this.uri.topsql, {
+        onBeforeLoad(win) {
+          win.sessionStorage.setItem(
+            'topsql.instance',
+            JSON.stringify({
+              instance: '127.0.0.1:10080',
+              instance_type: 'tidb'
+            })
+          )
+        }
+      })
 
-      // consume the first screen intercepted request when page loaded
-      cy.wait('@getTopsqlSummary')
       cy.wait('@getTopsqlConfig')
+      cy.getByTestId('instance-selector').click()
+      cy.contains('.ant-select-item-option', '127.0.0.1:10080').should(
+        'be.visible'
+      )
+      cy.get('@getTopsqlSummary.all').should('have.length', 0)
+      cy.contains('.ant-select-item-option', '127.0.0.1:10080').click()
+      cy.wait('@getTopsqlSummary')
+      cy.get('@getTopsqlSummary.all').should('have.length', 1)
     })
 
     describe('Update time range', () => {

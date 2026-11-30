@@ -1,5 +1,6 @@
 import React, { useMemo } from 'react'
 import { Select } from 'antd'
+import { useTranslation } from 'react-i18next'
 
 import { TopsqlInstanceItem } from '@lib/client'
 
@@ -14,6 +15,7 @@ export interface InstanceSelectProps {
   value: TopsqlInstanceItem | null
   onChange: (instance: TopsqlInstanceItem) => void
   instances: TopsqlInstanceItem[]
+  loading?: boolean
   disabled?: boolean
   onDropdownVisibleChange?: (visible: boolean) => void
 }
@@ -39,6 +41,7 @@ export function InstanceSelect({
   disabled = false,
   ...otherProps
 }: InstanceSelectProps) {
+  const { t } = useTranslation()
   const instanceGroups: InstanceGroup[] = useMemo(() => {
     if (!instances) {
       return []
@@ -60,8 +63,8 @@ export function InstanceSelect({
   return (
     <Select
       style={{ minWidth: 200 }}
-      placeholder="Select Instance"
-      value={combineSelectValue(value)}
+      placeholder={t('topsql.select_instance')}
+      value={value ? combineSelectValue(value) : undefined}
       onChange={(value) => {
         const instance = splitSelectValue(value)
         onChange(instance)

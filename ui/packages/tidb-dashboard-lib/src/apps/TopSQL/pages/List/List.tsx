@@ -24,7 +24,6 @@ import {
   SettingOutlined
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { useSessionStorage } from 'react-use'
 import { useLatest, useMemoizedFn } from 'ahooks'
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
@@ -60,7 +59,6 @@ import { normalizeTopSQLResponse } from '../../utils/response'
 import {
   createLatestTopSQLInstanceRequest,
   createLatestTopSQLSummaryRequest,
-  isSameTopSQLInstance,
   isTopSQLInstanceAllowed,
   resolveTopSQLInstance,
   shouldManuallyFetchTopSQLOnRefresh
@@ -158,14 +156,14 @@ export function TopSQLList() {
   const ctx = useContext(TopSQLContext)
   const { t } = useTranslation()
   const canOpenSettings = ctx?.cfg.showSetting !== false
-  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
-    useTopSQLConfig()
   const [showSettings, setShowSettings] = useState(false)
-  const [storedInstance, setStoredInstance] =
-    useSessionStorage<TopsqlInstanceItem | null>('topsql.instance', null)
+  const [pickerOpened, setPickerOpened] = useState(false)
   const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>(
     DEFAULT_TOP_SQL_QUERY_PARAMS
   )
+  const loadCatalog = pickerOpened || Boolean(queryParams.instance)
+  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
+    useTopSQLConfig(loadCatalog)
   const { timeRange, setTimeRange } = useURLTimeRange()
   const limit = useMemo(
     () => normalizeLimit(queryParams.limit),
@@ -192,14 +190,13 @@ export function TopSQLList() {
     isLoading: isInstancesLoading,
     hasFetched: haveInstancesLoaded,
     fetchInstances
-  } = useInstances(timeRange)
+  } = useInstances(timeRange, loadCatalog)
   const resolvedInstance = useMemo(
     () =>
       resolveTopSQLInstance(
         instances,
         queryParams.instance,
         queryParams.instance_type,
-        storedInstance,
         {
           allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
           requireListedInstance: ctx?.cfg.preserveResponseOrder
@@ -209,7 +206,6 @@ export function TopSQLList() {
       instances,
       queryParams.instance,
       queryParams.instance_type,
-      storedInstance,
       ctx?.cfg.allowedInstanceTypes,
       ctx?.cfg.preserveResponseOrder
     ]
@@ -353,7 +349,6 @@ export function TopSQLList() {
         nextInstances,
         queryParams.instance,
         queryParams.instance_type,
-        storedInstance,
         {
           allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
           requireListedInstance: ctx?.cfg.preserveResponseOrder
@@ -365,16 +360,11 @@ export function TopSQLList() {
           haveInstancesLoaded &&
           (ctx?.cfg.preserveResponseOrder || ctx?.cfg.allowedInstanceTypes)
         ) {
-          if (storedInstance) setStoredInstance(null)
           if (queryParams.instance || queryParams.instance_type) {
             setQueryParams({ instance: '', instance_type: '' })
           }
         }
         return null
-      }
-
-      if (!isSameTopSQLInstance(storedInstance, nextInstance)) {
-        setStoredInstance(nextInstance)
       }
 
       if (
@@ -443,6 +433,7 @@ export function TopSQLList() {
   }, [instances, haveInstancesLoaded, syncSelectedInstance])
 
   useEffect(() => {
+    if (!instance) return
     const nextParams: Partial<TopSQLQueryParams> = {}
 
     if (queryParams.limit !== limit) {
@@ -459,6 +450,7 @@ export function TopSQLList() {
       setQueryParams(nextParams)
     }
   }, [
+    instance,
     groupBy,
     limit,
     orderBy,
@@ -497,34 +489,37 @@ export function TopSQLList() {
     <>
       <div className={styles.container} ref={containerRef}>
         {/* Show "not enabled" Alert when there are historical data */}
-        {!isConfigLoading && !topSQLConfig?.enable && haveHistoryData && (
-          <Card noMarginBottom>
-            <Alert
-              data-e2e="topsql_not_enabled_alert"
-              message={t(`topsql.alert_header.title`)}
-              description={
-                canOpenSettings ? (
-                  <>
-                    {t(`topsql.alert_header.body`)}
-                    {` `}
-                    <a
-                      onClick={() => {
-                        setShowSettings(true)
-                        telemetry.clickSettings('bannerTips')
-                      }}
-                    >
-                      {t('topsql.alert_header.settings')}
-                    </a>
-                  </>
-                ) : (
-                  t(`topsql.alert_header.body`)
-                )
-              }
-              type="info"
-              showIcon
-            />
-          </Card>
-        )}
+        {loadCatalog &&
+          !isConfigLoading &&
+          !topSQLConfig?.enable &&
+          haveHistoryData && (
+            <Card noMarginBottom>
+              <Alert
+                data-e2e="topsql_not_enabled_alert"
+                message={t(`topsql.alert_header.title`)}
+                description={
+                  canOpenSettings ? (
+                    <>
+                      {t(`topsql.alert_header.body`)}
+                      {` `}
+                      <a
+                        onClick={() => {
+                          setShowSettings(true)
+                          telemetry.clickSettings('bannerTips')
+                        }}
+                      >
+                        {t('topsql.alert_header.settings')}
+                      </a>
+                    </>
+                  ) : (
+                    t(`topsql.alert_header.body`)
+                  )
+                }
+                type="info"
+                showIcon
+              />
+            </Card>
+          )}
 
         <Card noMarginBottom>
           {clusterInfo && (
@@ -555,17 +550,20 @@ export function TopSQLList() {
                     }
                   }
 
-                  setStoredInstance(inst)
                   setQueryParams(nextParams)
                   if (inst) {
                     telemetry.finishSelectInstance(inst?.instance_type!)
                   }
                 }}
                 instances={instances}
-                disabled={isLoading || isInstancesLoading}
-                onDropdownVisibleChange={(open) =>
-                  open && telemetry.openSelectInstance()
-                }
+                loading={isInstancesLoading}
+                disabled={!!instance && isLoading}
+                onDropdownVisibleChange={(open) => {
+                  if (open) {
+                    setPickerOpened(true)
+                    telemetry.openSelectInstance()
+                  }
+                }}
               />
               <LimitTimeRange
                 value={timeRange}
@@ -641,8 +639,9 @@ export function TopSQLList() {
 
               <AutoRefreshButton
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
-                disabled={isLoading}
+                disabled={!instance || isLoading}
                 onRefresh={async () => {
+                  if (!instance) return
                   const nextInstances = await fetchInstances(timeRange)
                   if (!isMountedRef.current || !nextInstances) return
                   const nextInstance = syncSelectedInstance(nextInstances)
@@ -757,6 +756,10 @@ export function TopSQLList() {
               ) : undefined
             }
           />
+        ) : !instance ? (
+          <Card noMarginBottom noMarginTop>
+            {t('topsql.select_instance_hint')}
+          </Card>
         ) : (
           <>
             <div
@@ -857,9 +860,7 @@ const useTopSQLData = (
       if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
         latestSummaryRequest.current.cancel()
         setIsLoading(false)
-        if (ctx?.cfg.preserveResponseOrder) {
-          setTopSQLData([])
-        }
+        setTopSQLData([])
         return
       }
 
@@ -1096,7 +1097,7 @@ const useTopSQLData = (
   return { topSQLData, isLoading, updateTopSQLData }
 }
 
-const useTopSQLConfig = () => {
+const useTopSQLConfig = (checkHistory: boolean) => {
   const ctx = useContext(TopSQLContext)
   // Use the instance interface to query if historical data is available
   const {
@@ -1108,7 +1109,7 @@ const useTopSQLConfig = () => {
   const [loadingHistory, setLoadingHistory] = useState(true)
 
   useEffect(() => {
-    if (!topSQLConfig) {
+    if (!checkHistory || !topSQLConfig) {
       return
     }
 
@@ -1138,17 +1139,17 @@ const useTopSQLConfig = () => {
         setLoadingHistory(false)
       }
     })()
-  }, [topSQLConfig, ctx])
+  }, [checkHistory, topSQLConfig, ctx])
 
   return {
     topSQLConfig,
-    isConfigLoading: isConfigLoading || loadingHistory,
+    isConfigLoading: isConfigLoading || (checkHistory && loadingHistory),
     updateConfig,
     haveHistoryData
   }
 }
 
-const useInstances = (timeRange: TimeRange) => {
+const useInstances = (timeRange: TimeRange, enabled: boolean) => {
   const ctx = useContext(TopSQLContext)
 
   const [instances, setInstances] = useState<TopsqlInstanceItem[]>([])
@@ -1203,6 +1204,7 @@ const useInstances = (timeRange: TimeRange) => {
   )
 
   useEffect(() => {
+    if (!enabled) return
     if (ctx?.cfg.preserveResponseOrder) {
       fetchInstances(timeRange)
     } else {
@@ -1211,7 +1213,7 @@ const useInstances = (timeRange: TimeRange) => {
         setLoading(false)
       })
     }
-  }, [timeRange, fetchInstances, ctx?.cfg.preserveResponseOrder])
+  }, [enabled, timeRange, fetchInstances, ctx?.cfg.preserveResponseOrder])
 
   return {
     instances,

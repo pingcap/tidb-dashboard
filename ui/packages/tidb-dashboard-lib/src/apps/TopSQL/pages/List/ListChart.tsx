@@ -19,13 +19,13 @@ import { TopSQLContext } from '../../context'
 import {
   buildResponseChartData,
   getTopSQLRecordKey,
-  inferTopSQLBucketSeconds,
   TopSQLSummaryItem
 } from '../../utils/response'
 
 export interface ListChartProps {
   data: any[]
   timeWindowSize: number
+  readBucketSeconds: number
   groupBy: string
   orderBy: OrderBy
   timeRangeTimestamp: [number, number]
@@ -89,6 +89,7 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       groupBy,
       orderBy,
       timeWindowSize,
+      readBucketSeconds,
       timeRangeTimestamp,
       showKeyspace
     },
@@ -103,6 +104,7 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       groupBy,
       orderBy,
       timeWindowSize,
+      readBucketSeconds,
       timeRangeTimestamp
     })
     const { chartData } = useChartData(
@@ -110,7 +112,7 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       bundle.groupBy,
       bundle.orderBy,
       preserveResponseOrder,
-      bundle.timeWindowSize
+      bundle.readBucketSeconds
     )
     const { digestMap } = useDigestMap(
       bundle.data,
@@ -127,8 +129,15 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
     }, [bundle.data, preserveResponseOrder])
 
     useChange(() => {
-      setBundle({ data, groupBy, orderBy, timeWindowSize, timeRangeTimestamp })
-    }, [data, groupBy, orderBy])
+      setBundle({
+        data,
+        groupBy,
+        orderBy,
+        timeWindowSize,
+        readBucketSeconds,
+        timeRangeTimestamp
+      })
+    }, [data, groupBy, orderBy, readBucketSeconds])
 
     return (
       <Chart ref={ref}>
@@ -248,19 +257,21 @@ function useChartData(
   groupBy: string,
   orderBy: OrderBy,
   preserveResponseOrder: boolean,
-  timeWindowSize: number
+  readBucketSeconds: number
 ) {
   let chartData: Record<string, Array<[number, number]>> = {}
   chartData = useMemo(() => {
     if (preserveResponseOrder)
-      return buildResponseChartData(seriesDataO || [], orderBy, timeWindowSize)
+      return buildResponseChartData(
+        seriesDataO || [],
+        orderBy,
+        readBucketSeconds
+      )
     if (!seriesDataO) {
       return {}
     }
     const bucketSeconds =
-      orderBy === OrderBy.RocksdbBlockReadCount
-        ? inferTopSQLBucketSeconds(seriesDataO, timeWindowSize)
-        : 1
+      orderBy === OrderBy.RocksdbBlockReadCount ? readBucketSeconds : 1
     if (isQueryAggLevel(groupBy)) {
       let seriesData = seriesDataO as TopsqlSummaryItem[]
       // Group by SQL digest + timestamp and sum their values
@@ -378,7 +389,7 @@ function useChartData(
       })
       return datumBy
     }
-  }, [seriesDataO, groupBy, orderBy, preserveResponseOrder, timeWindowSize])
+  }, [seriesDataO, groupBy, orderBy, preserveResponseOrder, readBucketSeconds])
 
   return {
     chartData

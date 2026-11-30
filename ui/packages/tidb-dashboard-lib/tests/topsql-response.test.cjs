@@ -200,9 +200,7 @@ test('inferTopSQLBucketSeconds derives actual interval from returned timestamps'
     inferTopSQLBucketSeconds(
       [
         {
-          plans: [
-            { timestamp_sec: [1796004900000, 1796004960000, 1796005020000] }
-          ]
+          plans: [{ timestamp_sec: [1796004900, 1796004960, 1796005020] }]
         }
       ],
       120
@@ -214,7 +212,7 @@ test('inferTopSQLBucketSeconds derives actual interval from returned timestamps'
     inferTopSQLBucketSeconds(
       [
         {
-          plans: [{ timestamp_sec: [1796004900000, 1796005080000] }]
+          plans: [{ timestamp_sec: [1796004900, 1796005080] }]
         }
       ],
       60
@@ -228,12 +226,12 @@ test('inferTopSQLBucketSeconds derives actual interval from returned timestamps'
       [
         {
           plans: [
-            { timestamp_sec: [0, NaN, 1796004900000, 1796005080000] },
-            { timestamp_sec: [1796004900000, 1796004960000] }
+            { timestamp_sec: [0, NaN, 1796004900, 1796005080] },
+            { timestamp_sec: [1796004900, 1796004960] }
           ]
         },
         {
-          plans: [{ timestamp_sec: [1796005020000, 1796005080000] }]
+          plans: [{ timestamp_sec: [1796005020, 1796005080] }]
         }
       ],
       300
@@ -244,7 +242,7 @@ test('inferTopSQLBucketSeconds derives actual interval from returned timestamps'
   // Summary-by records store timestamp_sec directly on the item
   assert.equal(
     inferTopSQLBucketSeconds(
-      [{ timestamp_sec: [1796004900000, 1796004960000] }],
+      [{ timestamp_sec: [1796004900, 1796004960] }],
       300
     ),
     60
@@ -253,7 +251,7 @@ test('inferTopSQLBucketSeconds derives actual interval from returned timestamps'
   // Fewer than two distinct timestamps falls back cleanly
   assert.equal(
     inferTopSQLBucketSeconds(
-      [{ plans: [{ timestamp_sec: [1796004900000] }] }],
+      [{ plans: [{ timestamp_sec: [1796004900] }] }],
       60
     ),
     60
@@ -305,11 +303,7 @@ test('buildResponseChartData converts rocksdb_block_read counts to per-second ra
     'tikv:store-1'
   )
 
-  const rate60 = buildResponseChartData(
-    normalized60s,
-    'rocksdb_block_read',
-    120
-  )
+  const rate60 = buildResponseChartData(normalized60s, 'rocksdb_block_read', 60)
   assert.deepEqual(Object.values(rate60)[0], [
     [1796004900000, 100],
     [1796004960000, 0]
@@ -318,7 +312,7 @@ test('buildResponseChartData converts rocksdb_block_read counts to per-second ra
   const rate180 = buildResponseChartData(
     normalized180s,
     'rocksdb_block_read',
-    60
+    180
   )
   assert.deepEqual(Object.values(rate180)[0], [
     [1796004900000, 100],
@@ -336,4 +330,18 @@ test('buildResponseChartData converts rocksdb_block_read counts to per-second ra
     [1796004900000, 6600],
     [1796004960000, 1200]
   ])
+})
+
+test('zero-read buckets retain their width when only nonzero points are plotted', () => {
+  const plan = {
+    timestamp_sec: [120, 180, 240],
+    rocksdb_block_read_count: [120, 0, 120]
+  }
+  for (const records of [[{ plans: [plan] }], [plan]]) {
+    const width = inferTopSQLBucketSeconds(records, 180)
+    const rates = plan.rocksdb_block_read_count
+      .filter(Boolean)
+      .map((count) => count / width)
+    assert.deepEqual(rates, [2, 2])
+  }
 })

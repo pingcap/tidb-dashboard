@@ -88,39 +88,39 @@ export interface TopSQLBucketRecord {
 
 function collectBucketTimestamps(
   timestamps: number[] | undefined,
-  uniqueMs: Set<number>
+  uniqueSeconds: Set<number>
 ) {
   timestamps?.forEach((ts) => {
     if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
-      uniqueMs.add(ts)
+      uniqueSeconds.add(ts)
     }
   })
 }
 
 // Backends such as O11Y Delta Lake may return buckets wider or narrower than
 // the client's requested `window` param, so infer the actual bucket duration
-// in seconds from adjacent normalized millisecond timestamps first.
+// in seconds from the raw timestamp_sec grid before zero-value points are filtered.
 export function inferTopSQLBucketSeconds(
   records: TopSQLBucketRecord[] = [],
   fallbackWindowSeconds = 1
 ): number {
-  const uniqueMs = new Set<number>()
+  const uniqueSeconds = new Set<number>()
   records.forEach((record) => {
-    collectBucketTimestamps(record.timestamp_sec, uniqueMs)
+    collectBucketTimestamps(record.timestamp_sec, uniqueSeconds)
     record.plans?.forEach((plan) => {
-      collectBucketTimestamps(plan.timestamp_sec, uniqueMs)
+      collectBucketTimestamps(plan.timestamp_sec, uniqueSeconds)
     })
   })
-  const sorted = Array.from(uniqueMs).sort((a, b) => a - b)
-  let minDeltaMs = Infinity
+  const sorted = Array.from(uniqueSeconds).sort((a, b) => a - b)
+  let minDeltaSeconds = Infinity
   for (let i = 1; i < sorted.length; i++) {
     const delta = sorted[i] - sorted[i - 1]
-    if (delta > 0 && delta < minDeltaMs) {
-      minDeltaMs = delta
+    if (delta > 0 && delta < minDeltaSeconds) {
+      minDeltaSeconds = delta
     }
   }
-  if (Number.isFinite(minDeltaMs) && minDeltaMs > 0) {
-    return minDeltaMs / 1000
+  if (Number.isFinite(minDeltaSeconds) && minDeltaSeconds > 0) {
+    return minDeltaSeconds
   }
   if (
     typeof fallbackWindowSeconds === 'number' &&
@@ -136,12 +136,9 @@ export function inferTopSQLBucketSeconds(
 export function buildResponseChartData(
   records: TopSQLSummaryItem[],
   orderBy: TopSQLOrderBy,
-  fallbackWindowSeconds?: number
+  readBucketSeconds = 1
 ) {
-  const bucketSeconds =
-    orderBy === 'rocksdb_block_read'
-      ? inferTopSQLBucketSeconds(records, fallbackWindowSeconds)
-      : 1
+  const bucketSeconds = orderBy === 'rocksdb_block_read' ? readBucketSeconds : 1
   const result: Record<string, Array<[number, number]>> = {}
   records.forEach((record) => {
     const values = new Map<number, number>()

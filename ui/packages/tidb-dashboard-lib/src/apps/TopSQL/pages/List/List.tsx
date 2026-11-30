@@ -55,7 +55,10 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
-import { normalizeTopSQLResponse } from '../../utils/response'
+import {
+  inferTopSQLBucketSeconds,
+  normalizeTopSQLResponse
+} from '../../utils/response'
 import {
   createLatestTopSQLInstanceRequest,
   isTopSQLInstanceAllowed,
@@ -320,6 +323,7 @@ export function TopSQLList() {
   }
   const {
     topSQLData,
+    readBucketSeconds,
     isLoading: isDataLoading,
     updateTopSQLData
   } = useTopSQLData(
@@ -740,6 +744,7 @@ export function TopSQLList() {
                 orderBy={orderBy}
                 timeRangeTimestamp={toTimeRangeValue(timeRange)}
                 timeWindowSize={timeWindowSize}
+                readBucketSeconds={readBucketSeconds}
                 ref={chartRef}
               />
             </div>
@@ -800,7 +805,10 @@ const useTopSQLData = (
 ) => {
   const ctx = useContext(TopSQLContext)
 
-  const [topSQLData, setTopSQLData] = useState<any[]>([])
+  const [summary, setSummary] = useState({
+    data: [] as any[],
+    readBucketSeconds: 1
+  })
   const requestSequence = useRef(0)
   const [isLoading, setIsLoading] = useState(false)
   const updateTopSQLData = useMemoizedFn(
@@ -812,14 +820,15 @@ const useTopSQLData = (
       if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
         if (ctx?.cfg.preserveResponseOrder) {
           requestSequence.current += 1
-          setTopSQLData([])
+          setSummary({ data: [], readBucketSeconds: 1 })
           setIsLoading(false)
         }
         return
       }
 
       const requestId = ++requestSequence.current
-      if (ctx?.cfg.preserveResponseOrder) setTopSQLData([])
+      if (ctx?.cfg.preserveResponseOrder)
+        setSummary({ data: [], readBucketSeconds: 1 })
       let dataResp: TopsqlSummaryResponse
       const ts = toTimeRangeValue(_timeRange)
       const timeWindowSize = computeTimeWindowSize(ts)
@@ -856,21 +865,38 @@ const useTopSQLData = (
         }
       }
 
+      if (
+        ctx?.cfg.preserveResponseOrder &&
+        requestId !== requestSequence.current
+      )
+        return
+      const useQueryRecords =
+        groupBy === AggLevel.Query || instance?.instance_type === 'tidb'
+      const readBucketSeconds =
+        orderBy === OrderBy.RocksdbBlockReadCount
+          ? inferTopSQLBucketSeconds(
+              ctx?.cfg.preserveResponseOrder || useQueryRecords
+                ? dataResp.data
+                : dataResp.data_by,
+              timeWindowSize
+            )
+          : 1
+
       if (ctx?.cfg.preserveResponseOrder) {
-        if (requestId !== requestSequence.current) return
-        setTopSQLData(
-          normalizeTopSQLResponse(
+        setSummary({
+          readBucketSeconds,
+          data: normalizeTopSQLResponse(
             dataResp.data || [],
             `${_instance.instance_type}:${_instance.instance}`
           ).map((record) => ({
             ...record,
             sql_text: formatSql(record.sql_text || '')
           }))
-        )
+        })
         return
       }
 
-      if (groupBy === AggLevel.Query || instance?.instance_type === 'tidb') {
+      if (useQueryRecords) {
         // Sort data by digest
         let data: TopsqlSummaryItem[] = dataResp.data ?? []
         // If this digest occurs continuously on the timeline, we can easily see the sequential overhead
@@ -943,7 +969,7 @@ const useTopSQLData = (
             item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
           })
         })
-        setTopSQLData(data)
+        setSummary({ data, readBucketSeconds })
       }
 
       if (
@@ -1020,7 +1046,7 @@ const useTopSQLData = (
 
           d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
         })
-        setTopSQLData(data)
+        setSummary({ data, readBucketSeconds })
       }
     }
   )
@@ -1029,7 +1055,12 @@ const useTopSQLData = (
     updateTopSQLData(instance, timeRange, limit)
   }, [instance, timeRange, limit, groupBy, orderBy, updateTopSQLData])
 
-  return { topSQLData, isLoading, updateTopSQLData }
+  return {
+    topSQLData: summary.data,
+    readBucketSeconds: summary.readBucketSeconds,
+    isLoading,
+    updateTopSQLData
+  }
 }
 
 const useTopSQLConfig = () => {

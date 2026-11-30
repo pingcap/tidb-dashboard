@@ -17,7 +17,10 @@ new Function(
 const {
   resolveTopSQLInstance,
   isTopSQLInstanceAllowed,
-  createLatestTopSQLInstanceRequest
+  isSameTopSQLInstance,
+  shouldManuallyFetchTopSQLOnRefresh,
+  createLatestTopSQLInstanceRequest,
+  createLatestTopSQLSummaryRequest
 } = compiled.exports
 const tikv = { instance_type: 'tikv', instance: 'store-1' }
 const tidb = { instance_type: 'tidb', instance: 'tidb-1' }
@@ -153,5 +156,153 @@ test('a failed latest catalog does not revive an obsolete response', async () =>
   old.resolve([tidb])
   assert.equal(await oldRequest, null)
   assert.deepEqual(applied, [])
+  assert.equal(settled, 1)
+})
+
+test('isSameTopSQLInstance compares instance and instance_type by value', () => {
+  assert.equal(
+    isSameTopSQLInstance(
+      { instance_type: 'tikv', instance: 'store-1' },
+      { instance_type: 'tikv', instance: 'store-1' }
+    ),
+    true
+  )
+  assert.equal(
+    isSameTopSQLInstance(
+      { instance_type: 'tikv', instance: 'store-1' },
+      { instance_type: 'tikv', instance: 'store-2' }
+    ),
+    false
+  )
+  assert.equal(
+    isSameTopSQLInstance(
+      { instance_type: 'tikv', instance: 'store-1' },
+      { instance_type: 'tidb', instance: 'store-1' }
+    ),
+    false
+  )
+  assert.equal(isSameTopSQLInstance(null, tikv), false)
+  assert.equal(isSameTopSQLInstance(null, undefined), true)
+})
+
+test('shouldManuallyFetchTopSQLOnRefresh avoids double fetch when instance selection changed', () => {
+  assert.equal(
+    shouldManuallyFetchTopSQLOnRefresh(
+      { instance_type: 'tikv', instance: 'store-1' },
+      { instance_type: 'tikv', instance: 'store-1' }
+    ),
+    true
+  )
+  assert.equal(shouldManuallyFetchTopSQLOnRefresh(null, tikv), false)
+  assert.equal(shouldManuallyFetchTopSQLOnRefresh(tikv, null), false)
+  assert.equal(shouldManuallyFetchTopSQLOnRefresh(tikv, tidb), false)
+})
+
+test('createLatestTopSQLSummaryRequest cancels superseded request and ignores late completion or cancel errors', async () => {
+  const controller = createLatestTopSQLSummaryRequest()
+  const first = deferred()
+  const second = deferred()
+  const canceled = []
+  const started = []
+  const applied = []
+  let settled = 0
+
+  const isCancel = (err) => Boolean(err && err.__CANCEL__)
+  const cancelError = () =>
+    Object.assign(new Error('canceled'), { __CANCEL__: true })
+
+  const firstRun = controller.run(
+    (onCancel) => {
+      onCancel(() => {
+        canceled.push('first')
+        first.reject(cancelError())
+      })
+      return first.promise
+    },
+    {
+      isCancel,
+      onStart: () => started.push('first'),
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  const secondRun = controller.run(
+    (onCancel) => {
+      onCancel(() => {
+        canceled.push('second')
+        second.reject(cancelError())
+      })
+      return second.promise
+    },
+    {
+      isCancel,
+      onStart: () => started.push('second'),
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  assert.deepEqual(started, ['first', 'second'])
+  assert.deepEqual(canceled, ['first'])
+  assert.equal(await firstRun, undefined)
+  // Loading must stay active until the latest request settles.
+  assert.equal(settled, 0)
+  assert.deepEqual(applied, [])
+
+  second.resolve('latest-data')
+  assert.equal(await secondRun, 'latest-data')
+  assert.deepEqual(applied, ['latest-data'])
+  assert.equal(settled, 1)
+})
+
+test('createLatestTopSQLSummaryRequest cancel aborts pending request and suppresses stale response', async () => {
+  const controller = createLatestTopSQLSummaryRequest()
+  const pending = deferred()
+  const canceled = []
+  const applied = []
+  let settled = 0
+
+  const runPromise = controller.run(
+    (onCancel) => {
+      onCancel(() => canceled.push('aborted'))
+      return pending.promise
+    },
+    {
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  controller.cancel()
+  pending.resolve('stale-data')
+
+  assert.equal(await runPromise, undefined)
+  assert.deepEqual(canceled, ['aborted'])
+  assert.deepEqual(applied, [])
+  assert.equal(settled, 0)
+})
+
+test('createLatestTopSQLSummaryRequest propagates non-cancel errors on latest request after onSettled', async () => {
+  const controller = createLatestTopSQLSummaryRequest()
+  const pending = deferred()
+  let settled = 0
+
+  const runPromise = controller.run(() => pending.promise, {
+    isCancel: (err) => Boolean(err && err.__CANCEL__),
+    onResponse: () => {},
+    onSettled: () => {
+      settled += 1
+    }
+  })
+
+  pending.reject(new Error('gateway timeout'))
+  await assert.rejects(runPromise, /gateway timeout/)
   assert.equal(settled, 1)
 })

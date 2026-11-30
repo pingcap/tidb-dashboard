@@ -1,4 +1,5 @@
 import { BrushEndListener, BrushEvent } from '@elastic/charts'
+import axios from 'axios'
 import React, {
   useCallback,
   useContext,
@@ -58,8 +59,11 @@ import { TopSQLContext } from '../../context'
 import { normalizeTopSQLResponse } from '../../utils/response'
 import {
   createLatestTopSQLInstanceRequest,
+  createLatestTopSQLSummaryRequest,
+  isSameTopSQLInstance,
   isTopSQLInstanceAllowed,
-  resolveTopSQLInstance
+  resolveTopSQLInstance,
+  shouldManuallyFetchTopSQLOnRefresh
 } from '../../utils/instances'
 import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
 import { useQueryParams } from '@lib/hooks/useQueryParams'
@@ -118,12 +122,13 @@ type TopSQLQueryParams = {
   order_by: OrderBy
 }
 
-const isSameInstance = (
-  prev: TopsqlInstanceItem | null | undefined,
-  next: TopsqlInstanceItem | null | undefined
-) =>
-  prev?.instance === next?.instance &&
-  prev?.instance_type === next?.instance_type
+const DEFAULT_TOP_SQL_QUERY_PARAMS: TopSQLQueryParams = {
+  instance: '',
+  instance_type: '',
+  limit: LIMITS[0],
+  group_by: AggLevel.Query,
+  order_by: OrderBy.CpuTime
+}
 
 const normalizeLimit = (value: number) => {
   return LIMITS.includes(value) ? value : LIMITS[0]
@@ -158,13 +163,9 @@ export function TopSQLList() {
   const [showSettings, setShowSettings] = useState(false)
   const [storedInstance, setStoredInstance] =
     useSessionStorage<TopsqlInstanceItem | null>('topsql.instance', null)
-  const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>({
-    instance: '',
-    instance_type: '',
-    limit: LIMITS[0],
-    group_by: AggLevel.Query,
-    order_by: OrderBy.CpuTime
-  })
+  const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>(
+    DEFAULT_TOP_SQL_QUERY_PARAMS
+  )
   const { timeRange, setTimeRange } = useURLTimeRange()
   const limit = useMemo(
     () => normalizeLimit(queryParams.limit),
@@ -192,7 +193,7 @@ export function TopSQLList() {
     hasFetched: haveInstancesLoaded,
     fetchInstances
   } = useInstances(timeRange)
-  const instance = useMemo(
+  const resolvedInstance = useMemo(
     () =>
       resolveTopSQLInstance(
         instances,
@@ -212,6 +213,16 @@ export function TopSQLList() {
       ctx?.cfg.allowedInstanceTypes,
       ctx?.cfg.preserveResponseOrder
     ]
+  )
+  const hasResolvedInstance = resolvedInstance !== null
+  const instanceName = resolvedInstance?.instance
+  const instanceType = resolvedInstance?.instance_type
+  const instance = useMemo<TopsqlInstanceItem | null>(
+    () =>
+      hasResolvedInstance
+        ? { instance: instanceName, instance_type: instanceType }
+        : null,
+    [hasResolvedInstance, instanceName, instanceType]
   )
   const {
     data: tikvNetworkIoCollection,
@@ -357,7 +368,7 @@ export function TopSQLList() {
         return null
       }
 
-      if (!isSameInstance(storedInstance, nextInstance)) {
+      if (!isSameTopSQLInstance(storedInstance, nextInstance)) {
         setStoredInstance(nextInstance)
       }
 
@@ -619,10 +630,18 @@ export function TopSQLList() {
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
                 disabled={isLoading}
                 onRefresh={async () => {
+                  const prevInstance = instance
                   const nextInstances = await fetchInstances(timeRange)
                   if (!nextInstances) return
                   const nextInstance = syncSelectedInstance(nextInstances)
-                  updateTopSQLData(nextInstance, timeRange, limit)
+                  if (
+                    shouldManuallyFetchTopSQLOnRefresh(
+                      prevInstance,
+                      nextInstance
+                    )
+                  ) {
+                    updateTopSQLData(nextInstance, timeRange, limit)
+                  }
                 }}
               />
               {isLoading && (
@@ -801,8 +820,16 @@ const useTopSQLData = (
   const ctx = useContext(TopSQLContext)
 
   const [topSQLData, setTopSQLData] = useState<any[]>([])
-  const requestSequence = useRef(0)
+  const latestSummaryRequest = useRef(createLatestTopSQLSummaryRequest())
   const [isLoading, setIsLoading] = useState(false)
+
+  useEffect(() => {
+    const requestController = latestSummaryRequest.current
+    return () => {
+      requestController.cancel()
+    }
+  }, [])
+
   const updateTopSQLData = useMemoizedFn(
     async (
       _instance: TopsqlInstanceItem | null,
@@ -810,218 +837,237 @@ const useTopSQLData = (
       _limit: number | 5
     ) => {
       if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
+        latestSummaryRequest.current.cancel()
+        setIsLoading(false)
         if (ctx?.cfg.preserveResponseOrder) {
-          requestSequence.current += 1
           setTopSQLData([])
-          setIsLoading(false)
         }
         return
       }
 
-      const requestId = ++requestSequence.current
-      if (ctx?.cfg.preserveResponseOrder) setTopSQLData([])
-      let dataResp: TopsqlSummaryResponse
       const ts = toTimeRangeValue(_timeRange)
       const timeWindowSize = computeTimeWindowSize(ts)
-
       const [start, end] = ts
-      try {
-        setIsLoading(true)
-        const resp = await ctx!.ds.topsqlSummaryGet(
-          String(end),
-          ctx?.cfg.preserveResponseOrder
-            ? AggLevel.Query
-            : ctx?.cfg.showGroupBy === true
-            ? _instance.instance_type === 'tidb'
-              ? AggLevel.Query
-              : groupBy
-            : undefined,
-          _instance.instance,
-          _instance.instance_type,
-          ctx?.cfg.showOrderBy === true || ctx?.cfg.preserveResponseOrder
-            ? orderBy
-            : undefined,
-          String(start),
-          String(_limit),
-          `${timeWindowSize}s`,
-          ctx?.cfg.dataSource
-        )
-        dataResp = resp.data
-      } finally {
-        if (
-          !ctx?.cfg.preserveResponseOrder ||
-          requestId === requestSequence.current
-        ) {
-          setIsLoading(false)
-        }
-      }
 
-      if (ctx?.cfg.preserveResponseOrder) {
-        if (requestId !== requestSequence.current) return
-        setTopSQLData(
-          normalizeTopSQLResponse(
-            dataResp.data || [],
-            `${_instance.instance_type}:${_instance.instance}`
-          ).map((record) => ({
-            ...record,
-            sql_text: formatSql(record.sql_text || '')
-          }))
-        )
-        return
-      }
-
-      if (groupBy === AggLevel.Query || instance?.instance_type === 'tidb') {
-        // Sort data by digest
-        let data: TopsqlSummaryItem[] = dataResp.data ?? []
-        // If this digest occurs continuously on the timeline, we can easily see the sequential overhead
-        data.sort((a, b) => a.sql_digest?.localeCompare(b.sql_digest!) || 0)
-
-        data.forEach((d) => {
-          d.sql_text = formatSql(d.sql_text)
-          d.plans?.forEach((item) => {
-            // Filter data based on orderBy dimension
-            let filterFn: (index: number) => boolean
-            switch (orderBy) {
-              case OrderBy.NetworkBytes:
-                filterFn = (index: number) => !!item.network_bytes?.[index]
-                break
-              case OrderBy.LogicalIoBytes:
-                filterFn = (index: number) => !!item.logical_io_bytes?.[index]
-                break
-              case OrderBy.LogicalReadBytes:
-                filterFn = (index: number) => !!item.logical_read_bytes?.[index]
-                break
-              case OrderBy.LogicalWriteBytes:
-                filterFn = (index: number) =>
-                  !!item.logical_write_bytes?.[index]
-                break
-              case OrderBy.RocksdbBlockReadCount:
-                filterFn = (index: number) =>
-                  !!item.rocksdb_block_read_count?.[index]
-                break
-              case OrderBy.CpuTime:
-              default:
-                filterFn = (index: number) => !!item.cpu_time_ms?.[index]
-                break
-            }
-            item.timestamp_sec = item.timestamp_sec?.filter((_, index) =>
-              filterFn(index)
+      await latestSummaryRequest.current.run<TopsqlSummaryResponse>(
+        (onCancel) => {
+          const source = axios.CancelToken.source()
+          onCancel(() => source.cancel())
+          return ctx!.ds
+            .topsqlSummaryGet(
+              String(end),
+              ctx?.cfg.preserveResponseOrder
+                ? AggLevel.Query
+                : ctx?.cfg.showGroupBy === true
+                ? _instance.instance_type === 'tidb'
+                  ? AggLevel.Query
+                  : groupBy
+                : undefined,
+              _instance.instance,
+              _instance.instance_type,
+              ctx?.cfg.showOrderBy === true || ctx?.cfg.preserveResponseOrder
+                ? orderBy
+                : undefined,
+              String(start),
+              String(_limit),
+              `${timeWindowSize}s`,
+              ctx?.cfg.dataSource,
+              { cancelToken: source.token }
             )
-            // Filter the corresponding data arrays
-            if (item.cpu_time_ms) {
-              item.cpu_time_ms = item.cpu_time_ms.filter((_, index) =>
-                filterFn(index)
+            .then((resp) => resp.data)
+        },
+        {
+          isCancel: axios.isCancel,
+          onStart: () => {
+            if (ctx?.cfg.preserveResponseOrder) setTopSQLData([])
+            setIsLoading(true)
+          },
+          onSettled: () => {
+            setIsLoading(false)
+          },
+          onResponse: (dataResp) => {
+            if (ctx?.cfg.preserveResponseOrder) {
+              setTopSQLData(
+                normalizeTopSQLResponse(
+                  dataResp.data || [],
+                  `${_instance.instance_type}:${_instance.instance}`
+                ).map((record) => ({
+                  ...record,
+                  sql_text: formatSql(record.sql_text || '')
+                }))
               )
+              return
             }
-            if (item.network_bytes) {
-              item.network_bytes = item.network_bytes.filter((_, index) =>
-                filterFn(index)
+
+            if (
+              groupBy === AggLevel.Query ||
+              _instance.instance_type === 'tidb'
+            ) {
+              // Sort data by digest
+              let data: TopsqlSummaryItem[] = dataResp.data ?? []
+              // If this digest occurs continuously on the timeline, we can easily see the sequential overhead
+              data.sort(
+                (a, b) => a.sql_digest?.localeCompare(b.sql_digest!) || 0
               )
+
+              data.forEach((d) => {
+                d.sql_text = formatSql(d.sql_text)
+                d.plans?.forEach((item) => {
+                  // Filter data based on orderBy dimension
+                  let filterFn: (index: number) => boolean
+                  switch (orderBy) {
+                    case OrderBy.NetworkBytes:
+                      filterFn = (index: number) =>
+                        !!item.network_bytes?.[index]
+                      break
+                    case OrderBy.LogicalIoBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_io_bytes?.[index]
+                      break
+                    case OrderBy.LogicalReadBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_read_bytes?.[index]
+                      break
+                    case OrderBy.LogicalWriteBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_write_bytes?.[index]
+                      break
+                    case OrderBy.RocksdbBlockReadCount:
+                      filterFn = (index: number) =>
+                        !!item.rocksdb_block_read_count?.[index]
+                      break
+                    case OrderBy.CpuTime:
+                    default:
+                      filterFn = (index: number) => !!item.cpu_time_ms?.[index]
+                      break
+                  }
+                  item.timestamp_sec = item.timestamp_sec?.filter((_, index) =>
+                    filterFn(index)
+                  )
+                  // Filter the corresponding data arrays
+                  if (item.cpu_time_ms) {
+                    item.cpu_time_ms = item.cpu_time_ms.filter((_, index) =>
+                      filterFn(index)
+                    )
+                  }
+                  if (item.network_bytes) {
+                    item.network_bytes = item.network_bytes.filter((_, index) =>
+                      filterFn(index)
+                    )
+                  }
+                  if (item.logical_io_bytes) {
+                    item.logical_io_bytes = item.logical_io_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.logical_read_bytes) {
+                    item.logical_read_bytes = item.logical_read_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.logical_write_bytes) {
+                    item.logical_write_bytes = item.logical_write_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.rocksdb_block_read_count) {
+                    item.rocksdb_block_read_count =
+                      item.rocksdb_block_read_count.filter((_, index) =>
+                        filterFn(index)
+                      )
+                  }
+
+                  item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
+                })
+              })
+              setTopSQLData(data)
             }
-            if (item.logical_io_bytes) {
-              item.logical_io_bytes = item.logical_io_bytes.filter((_, index) =>
-                filterFn(index)
-              )
-            }
-            if (item.logical_read_bytes) {
-              item.logical_read_bytes = item.logical_read_bytes.filter(
-                (_, index) => filterFn(index)
-              )
-            }
-            if (item.logical_write_bytes) {
-              item.logical_write_bytes = item.logical_write_bytes.filter(
-                (_, index) => filterFn(index)
-              )
-            }
-            if (item.rocksdb_block_read_count) {
-              item.rocksdb_block_read_count =
-                item.rocksdb_block_read_count.filter((_, index) =>
+
+            if (
+              groupBy === AggLevel.Table ||
+              groupBy === AggLevel.Schema ||
+              groupBy === AggLevel.Region
+            ) {
+              let data: TopsqlSummaryByItem[] = dataResp.data_by ?? []
+              // Sort data by table
+              // If this table occurs continuously on the timeline, we can easily see the sequential overhead
+              // data.sort((a, b) => a.table_?.localeCompare(b.table!) || 0)
+              data.forEach((d) => {
+                // Filter data based on orderBy dimension
+                // Note: TopsqlSummaryByItem may have network_bytes and logical_io_bytes arrays
+                // but they're not in the type definition, so we use type assertion
+                const byItem = d as any
+                let filterFn: (index: number) => boolean
+                switch (orderBy) {
+                  case OrderBy.NetworkBytes:
+                    filterFn = (index: number) =>
+                      !!byItem.network_bytes?.[index]
+                    break
+                  case OrderBy.LogicalIoBytes:
+                    filterFn = (index: number) =>
+                      !!byItem.logical_io_bytes?.[index]
+                    break
+                  case OrderBy.LogicalReadBytes:
+                    filterFn = (index: number) =>
+                      !!byItem.logical_read_bytes?.[index]
+                    break
+                  case OrderBy.LogicalWriteBytes:
+                    filterFn = (index: number) =>
+                      !!byItem.logical_write_bytes?.[index]
+                    break
+                  case OrderBy.RocksdbBlockReadCount:
+                    filterFn = (index: number) =>
+                      !!byItem.rocksdb_block_read_count?.[index]
+                    break
+                  case OrderBy.CpuTime:
+                  default:
+                    filterFn = (index: number) => !!d.cpu_time_ms?.[index]
+                    break
+                }
+                d.timestamp_sec = d.timestamp_sec?.filter((_, index) =>
                   filterFn(index)
                 )
+                // Filter the corresponding data arrays
+                if (d.cpu_time_ms) {
+                  d.cpu_time_ms = d.cpu_time_ms.filter((_, index) =>
+                    filterFn(index)
+                  )
+                }
+                if (byItem.network_bytes) {
+                  byItem.network_bytes = byItem.network_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_io_bytes) {
+                  byItem.logical_io_bytes = byItem.logical_io_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_read_bytes) {
+                  byItem.logical_read_bytes = byItem.logical_read_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_write_bytes) {
+                  byItem.logical_write_bytes =
+                    byItem.logical_write_bytes.filter((_, index) =>
+                      filterFn(index)
+                    )
+                }
+                if (byItem.rocksdb_block_read_count) {
+                  byItem.rocksdb_block_read_count =
+                    byItem.rocksdb_block_read_count.filter((_, index) =>
+                      filterFn(index)
+                    )
+                }
+
+                d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
+              })
+              setTopSQLData(data)
             }
-
-            item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
-          })
-        })
-        setTopSQLData(data)
-      }
-
-      if (
-        groupBy === AggLevel.Table ||
-        groupBy === AggLevel.Schema ||
-        groupBy === AggLevel.Region
-      ) {
-        let data: TopsqlSummaryByItem[] = dataResp.data_by ?? []
-        // Sort data by table
-        // If this table occurs continuously on the timeline, we can easily see the sequential overhead
-        // data.sort((a, b) => a.table_?.localeCompare(b.table!) || 0)
-        data.forEach((d) => {
-          // Filter data based on orderBy dimension
-          // Note: TopsqlSummaryByItem may have network_bytes and logical_io_bytes arrays
-          // but they're not in the type definition, so we use type assertion
-          const byItem = d as any
-          let filterFn: (index: number) => boolean
-          switch (orderBy) {
-            case OrderBy.NetworkBytes:
-              filterFn = (index: number) => !!byItem.network_bytes?.[index]
-              break
-            case OrderBy.LogicalIoBytes:
-              filterFn = (index: number) => !!byItem.logical_io_bytes?.[index]
-              break
-            case OrderBy.LogicalReadBytes:
-              filterFn = (index: number) => !!byItem.logical_read_bytes?.[index]
-              break
-            case OrderBy.LogicalWriteBytes:
-              filterFn = (index: number) =>
-                !!byItem.logical_write_bytes?.[index]
-              break
-            case OrderBy.RocksdbBlockReadCount:
-              filterFn = (index: number) =>
-                !!byItem.rocksdb_block_read_count?.[index]
-              break
-            case OrderBy.CpuTime:
-            default:
-              filterFn = (index: number) => !!d.cpu_time_ms?.[index]
-              break
           }
-          d.timestamp_sec = d.timestamp_sec?.filter((_, index) =>
-            filterFn(index)
-          )
-          // Filter the corresponding data arrays
-          if (d.cpu_time_ms) {
-            d.cpu_time_ms = d.cpu_time_ms.filter((_, index) => filterFn(index))
-          }
-          if (byItem.network_bytes) {
-            byItem.network_bytes = byItem.network_bytes.filter((_, index) =>
-              filterFn(index)
-            )
-          }
-          if (byItem.logical_io_bytes) {
-            byItem.logical_io_bytes = byItem.logical_io_bytes.filter(
-              (_, index) => filterFn(index)
-            )
-          }
-          if (byItem.logical_read_bytes) {
-            byItem.logical_read_bytes = byItem.logical_read_bytes.filter(
-              (_, index) => filterFn(index)
-            )
-          }
-          if (byItem.logical_write_bytes) {
-            byItem.logical_write_bytes = byItem.logical_write_bytes.filter(
-              (_, index) => filterFn(index)
-            )
-          }
-          if (byItem.rocksdb_block_read_count) {
-            byItem.rocksdb_block_read_count =
-              byItem.rocksdb_block_read_count.filter((_, index) =>
-                filterFn(index)
-              )
-          }
-
-          d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
-        })
-        setTopSQLData(data)
-      }
+        }
+      )
     }
   )
 

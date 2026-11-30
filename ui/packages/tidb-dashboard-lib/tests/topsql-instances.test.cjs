@@ -186,16 +186,30 @@ test('isSameTopSQLInstance compares instance and instance_type by value', () => 
 })
 
 test('shouldManuallyFetchTopSQLOnRefresh avoids double fetch when instance selection changed', () => {
+  const query = { instance: tikv }
   assert.equal(
-    shouldManuallyFetchTopSQLOnRefresh(
-      { instance_type: 'tikv', instance: 'store-1' },
-      { instance_type: 'tikv', instance: 'store-1' }
-    ),
+    shouldManuallyFetchTopSQLOnRefresh(query, query, { ...tikv }),
     true
   )
-  assert.equal(shouldManuallyFetchTopSQLOnRefresh(null, tikv), false)
-  assert.equal(shouldManuallyFetchTopSQLOnRefresh(tikv, null), false)
-  assert.equal(shouldManuallyFetchTopSQLOnRefresh(tikv, tidb), false)
+  assert.equal(shouldManuallyFetchTopSQLOnRefresh(query, query, null), false)
+  assert.equal(shouldManuallyFetchTopSQLOnRefresh(query, query, tidb), false)
+})
+
+test('a refresh waiting for instances cannot replace the newer limit request', async () => {
+  const catalog = deferred()
+  const initial = { instance: tikv, limit: 5 }
+  let current = initial
+  const requested = []
+  const refresh = catalog.promise.then((instance) => {
+    if (shouldManuallyFetchTopSQLOnRefresh(initial, current, instance)) {
+      requested.push(initial.limit)
+    }
+  })
+  current = { ...initial, limit: 20 }
+  requested.push(current.limit)
+  catalog.resolve(tikv)
+  await refresh
+  assert.deepEqual(requested, [20])
 })
 
 test('createLatestTopSQLSummaryRequest cancels superseded request and ignores late completion or cancel errors', async () => {

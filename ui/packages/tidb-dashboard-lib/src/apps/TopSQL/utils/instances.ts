@@ -16,11 +16,14 @@ export function isSameTopSQLInstance(
 }
 
 export function shouldManuallyFetchTopSQLOnRefresh(
-  prevInstance: TopsqlInstanceItem | null | undefined,
+  initialQuery: { instance: TopsqlInstanceItem | null },
+  currentQuery: { instance: TopsqlInstanceItem | null },
   nextInstance: TopsqlInstanceItem | null | undefined
 ): boolean {
   return Boolean(
-    nextInstance && isSameTopSQLInstance(prevInstance, nextInstance)
+    initialQuery === currentQuery &&
+      nextInstance &&
+      isSameTopSQLInstance(initialQuery.instance, nextInstance)
   )
 }
 

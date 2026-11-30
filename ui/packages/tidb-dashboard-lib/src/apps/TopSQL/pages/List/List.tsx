@@ -25,7 +25,7 @@ import {
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
 import { useSessionStorage } from 'react-use'
-import { useMemoizedFn } from 'ahooks'
+import { useLatest, useMemoizedFn } from 'ahooks'
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
 import {
@@ -341,6 +341,11 @@ export function TopSQLList() {
     orderBy,
     computeTimeWindowSize
   )
+  const summaryQuery = useMemo(
+    () => ({ instance, timeRange, limit, groupBy, orderBy }),
+    [instance, timeRange, limit, groupBy, orderBy]
+  )
+  const latestSummaryQuery = useLatest(summaryQuery)
   const isLoading = isConfigLoading || isDataLoading
   const syncSelectedInstance = useMemoizedFn(
     (nextInstances: TopsqlInstanceItem[]) => {
@@ -638,14 +643,14 @@ export function TopSQLList() {
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
                 disabled={isLoading}
                 onRefresh={async () => {
-                  const prevInstance = instance
                   const nextInstances = await fetchInstances(timeRange)
                   if (!isMountedRef.current || !nextInstances) return
                   const nextInstance = syncSelectedInstance(nextInstances)
                   if (
                     isMountedRef.current &&
                     shouldManuallyFetchTopSQLOnRefresh(
-                      prevInstance,
+                      summaryQuery,
+                      latestSummaryQuery.current,
                       nextInstance
                     )
                   ) {

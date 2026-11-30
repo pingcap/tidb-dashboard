@@ -19,6 +19,7 @@ const {
   normalizeTopSQLResponse,
   getTopSQLRecordKey,
   getResponseMetricTotal,
+  inferTopSQLBucketSeconds,
   buildResponseChartData
 } = compiled.exports
 
@@ -192,4 +193,147 @@ test('plan identity follows its digest when the backend changes plan order', () 
     {}
   ])
   assert.equal(new Set(repeated.map((plan) => plan.responseKey)).size, 4)
+})
+
+test('inferTopSQLBucketSeconds derives actual interval from returned timestamps', () => {
+  assert.equal(
+    inferTopSQLBucketSeconds(
+      [
+        {
+          plans: [
+            { timestamp_sec: [1796004900000, 1796004960000, 1796005020000] }
+          ]
+        }
+      ],
+      120
+    ),
+    60
+  )
+
+  assert.equal(
+    inferTopSQLBucketSeconds(
+      [
+        {
+          plans: [{ timestamp_sec: [1796004900000, 1796005080000] }]
+        }
+      ],
+      60
+    ),
+    180
+  )
+
+  // Combines sparse series and ignores duplicate/invalid timestamps
+  assert.equal(
+    inferTopSQLBucketSeconds(
+      [
+        {
+          plans: [
+            { timestamp_sec: [0, NaN, 1796004900000, 1796005080000] },
+            { timestamp_sec: [1796004900000, 1796004960000] }
+          ]
+        },
+        {
+          plans: [{ timestamp_sec: [1796005020000, 1796005080000] }]
+        }
+      ],
+      300
+    ),
+    60
+  )
+
+  // Summary-by records store timestamp_sec directly on the item
+  assert.equal(
+    inferTopSQLBucketSeconds(
+      [{ timestamp_sec: [1796004900000, 1796004960000] }],
+      300
+    ),
+    60
+  )
+
+  // Fewer than two distinct timestamps falls back cleanly
+  assert.equal(
+    inferTopSQLBucketSeconds(
+      [{ plans: [{ timestamp_sec: [1796004900000] }] }],
+      60
+    ),
+    60
+  )
+  assert.equal(inferTopSQLBucketSeconds([], 60), 60)
+  assert.equal(inferTopSQLBucketSeconds([], 0), 1)
+  assert.equal(inferTopSQLBucketSeconds([], NaN), 1)
+})
+
+test('buildResponseChartData converts rocksdb_block_read counts to per-second rate without altering other metrics', () => {
+  const normalized60s = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q1',
+        plans: [
+          {
+            plan_digest: 'p1',
+            timestamp_sec: [1796004900, 1796004960],
+            rocksdb_block_read_count: [4200, 0],
+            cpu_time_ms: [120, 60],
+            network_bytes: [6000, 1200]
+          },
+          {
+            plan_digest: 'p2',
+            timestamp_sec: [1796004900, 1796004960],
+            rocksdb_block_read_count: [1800, 0],
+            cpu_time_ms: [30, 10],
+            network_bytes: [600, 0]
+          }
+        ]
+      }
+    ],
+    'tikv:store-1'
+  )
+
+  const normalized180s = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q1',
+        plans: [
+          {
+            plan_digest: 'p1',
+            timestamp_sec: [1796004900, 1796005080],
+            rocksdb_block_read_count: [18000, 9000]
+          }
+        ]
+      }
+    ],
+    'tikv:store-1'
+  )
+
+  const rate60 = buildResponseChartData(
+    normalized60s,
+    'rocksdb_block_read',
+    120
+  )
+  assert.deepEqual(Object.values(rate60)[0], [
+    [1796004900000, 100],
+    [1796004960000, 0]
+  ])
+
+  const rate180 = buildResponseChartData(
+    normalized180s,
+    'rocksdb_block_read',
+    60
+  )
+  assert.deepEqual(Object.values(rate180)[0], [
+    [1796004900000, 100],
+    [1796005080000, 50]
+  ])
+
+  const cpu = buildResponseChartData(normalized60s, 'cpu', 120)
+  assert.deepEqual(Object.values(cpu)[0], [
+    [1796004900000, 150],
+    [1796004960000, 70]
+  ])
+
+  const network = buildResponseChartData(normalized60s, 'network', 120)
+  assert.deepEqual(Object.values(network)[0], [
+    [1796004900000, 6600],
+    [1796004960000, 1200]
+  ])
 })

@@ -122,7 +122,8 @@ export function ListTable({
           )
         case OrderBy.RocksdbBlockReadCount:
           return (
-            t('topsql.table.fields.rocksdb_block_read_count') || 'Read IOPS'
+            t('topsql.table.fields.rocksdb_block_read_count') ||
+            'Total Block Reads'
           )
         case OrderBy.CpuTime:
         default:

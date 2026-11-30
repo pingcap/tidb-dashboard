@@ -81,11 +81,67 @@ export function getResponseMetricTotal(
   )
 }
 
+export interface TopSQLBucketRecord {
+  timestamp_sec?: number[]
+  plans?: Array<{ timestamp_sec?: number[] }>
+}
+
+function collectBucketTimestamps(
+  timestamps: number[] | undefined,
+  uniqueMs: Set<number>
+) {
+  timestamps?.forEach((ts) => {
+    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
+      uniqueMs.add(ts)
+    }
+  })
+}
+
+// Backends such as O11Y Delta Lake may return buckets wider or narrower than
+// the client's requested `window` param, so infer the actual bucket duration
+// in seconds from adjacent normalized millisecond timestamps first.
+export function inferTopSQLBucketSeconds(
+  records: TopSQLBucketRecord[] = [],
+  fallbackWindowSeconds = 1
+): number {
+  const uniqueMs = new Set<number>()
+  records.forEach((record) => {
+    collectBucketTimestamps(record.timestamp_sec, uniqueMs)
+    record.plans?.forEach((plan) => {
+      collectBucketTimestamps(plan.timestamp_sec, uniqueMs)
+    })
+  })
+  const sorted = Array.from(uniqueMs).sort((a, b) => a - b)
+  let minDeltaMs = Infinity
+  for (let i = 1; i < sorted.length; i++) {
+    const delta = sorted[i] - sorted[i - 1]
+    if (delta > 0 && delta < minDeltaMs) {
+      minDeltaMs = delta
+    }
+  }
+  if (Number.isFinite(minDeltaMs) && minDeltaMs > 0) {
+    return minDeltaMs / 1000
+  }
+  if (
+    typeof fallbackWindowSeconds === 'number' &&
+    Number.isFinite(fallbackWindowSeconds) &&
+    fallbackWindowSeconds > 0
+  ) {
+    return fallbackWindowSeconds
+  }
+  return 1
+}
+
 // Only combine plans within one response record; never rank or merge records.
 export function buildResponseChartData(
   records: TopSQLSummaryItem[],
-  orderBy: TopSQLOrderBy
+  orderBy: TopSQLOrderBy,
+  fallbackWindowSeconds?: number
 ) {
+  const bucketSeconds =
+    orderBy === 'rocksdb_block_read'
+      ? inferTopSQLBucketSeconds(records, fallbackWindowSeconds)
+      : 1
   const result: Record<string, Array<[number, number]>> = {}
   records.forEach((record) => {
     const values = new Map<number, number>()
@@ -98,7 +154,12 @@ export function buildResponseChartData(
         )
       })
     })
-    result[getTopSQLRecordKey(record)] = Array.from(values.entries())
+    result[getTopSQLRecordKey(record)] = Array.from(values.entries()).map(
+      ([timestamp, value]) => [
+        timestamp,
+        bucketSeconds === 1 ? value : value / bucketSeconds
+      ]
+    )
   })
   return result
 }

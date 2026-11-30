@@ -122,8 +122,6 @@ function useSlowqueryListData(visibleColumnKeys: IColumnKeys) {
   const { timeRange, dbs, order, digest, limit, ruGroups, term, showInternal } =
     useSlowQueryListUrlState()
 
-  const timeRangeValue = toTimeRangeValue(timeRange)
-
   const actualVisibleColumnKeys = useMemo(
     () => getSelectedFields(visibleColumnKeys, derivedFields).join(','),
     [visibleColumnKeys]
@@ -144,13 +142,14 @@ function useSlowqueryListData(visibleColumnKeys: IColumnKeys) {
       showInternal
     ],
     queryFn: () => {
+      const [beginTime, endTime] = toTimeRangeValue(timeRange)
       return ctx?.ds
         .slowQueryListGet(
-          timeRangeValue[0],
+          beginTime,
           dbs,
           order.type === 'desc',
           digest,
-          timeRangeValue[1],
+          endTime,
           actualVisibleColumnKeys,
           limit,
           order.col,

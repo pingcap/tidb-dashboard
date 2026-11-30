@@ -16,6 +16,11 @@ import { derivedFields, statementColumns } from './tableColumns'
 import { useSchemaColumns } from './useSchemaColumns'
 import { useChange } from '@lib/utils/useChange'
 import { IStatementDataSource } from '../context'
+import {
+  getEffectiveStatementWindowSize,
+  shouldFetchStatementList,
+  StatementBackendMode
+} from './queryGate'
 
 const SLOW_DATA_LOAD_THRESHOLD = 2000
 
@@ -176,25 +181,40 @@ export default function useStatementTableController({
   // So we try to make the new UI compatible with the old tidb-dashboard backend
   // By enlarging the selected time range with window size
   const [windowSize, setWindowSize] = useState(0)
-  // assume the backend is old at first
-  // then update it after the first request
-  const [oldBackend, setOldBackend] = useState(true)
+  const [configLoaded, setConfigLoaded] = useState(!fetchConfig)
+  // Probe backend mode before issuing the initial list query so new backends
+  // don't send a duplicate /statements/list request once /statements/time_ranges 404s.
+  const [backendMode, setBackendMode] =
+    useState<StatementBackendMode>('checking')
+  const oldBackend = backendMode === 'old'
 
   // check old or new backend
   // the new backend removed the `/statements/time_ranges` API
   // so if get 404, then it's the new backend
   // else the old backend
   useEffect(() => {
+    let cancelled = false
     async function queryTimeRanges() {
       try {
         await ds.statementsTimeRangesGet({ handleError: 'custom' })
+        if (!cancelled) {
+          setBackendMode('old')
+        }
       } catch (e) {
+        if (cancelled) {
+          return
+        }
         if ((e as any).response?.status === 404) {
-          setOldBackend(false)
+          setBackendMode('new')
+        } else {
+          setBackendMode('old')
         }
       }
     }
     queryTimeRanges()
+    return () => {
+      cancelled = true
+    }
   }, [ds])
 
   // Reload these options when sending a new request.
@@ -209,6 +229,8 @@ export default function useStatementTableController({
         setWindowSize(res?.data?.refresh_interval ?? 0)
       } catch (e) {
         setErrors((prev) => prev.concat(e))
+      } finally {
+        setConfigLoaded(true)
       }
     }
 
@@ -265,7 +287,20 @@ export default function useStatementTableController({
     doRequest()
   }, [queryOptions])
 
+  const effectiveWindowSize = getEffectiveStatementWindowSize(
+    backendMode,
+    windowSize
+  )
+  const canFetchList = shouldFetchStatementList({
+    backendMode,
+    fetchConfig,
+    configLoaded
+  })
+
   useChange(() => {
+    if (!canFetchList) {
+      return
+    }
     async function queryStatementList() {
       // Try cache if options are unchanged.
       // Note: When clicking "Query" manually, cache will be cleared before reach here. So that it
@@ -304,8 +339,8 @@ export default function useStatementTableController({
       const timeRange = toTimeRangeValue(queryOptions.timeRange)
       // enlarge the time range automatically for old tidb-dashboard backend
       if (oldBackend) {
-        timeRange[0] -= windowSize
-        timeRange[1] += windowSize
+        timeRange[0] -= effectiveWindowSize
+        timeRange[1] += effectiveWindowSize
       }
 
       try {
@@ -345,7 +380,7 @@ export default function useStatementTableController({
     }
 
     queryStatementList()
-  }, [queryOptions, windowSize, oldBackend])
+  }, [queryOptions, effectiveWindowSize, backendMode, canFetchList])
 
   const availableColumnsInTable = useMemo(
     () => statementColumns(data?.list ?? [], schemaColumns, showFullSQL),

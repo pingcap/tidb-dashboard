@@ -56,6 +56,7 @@ import DownloadDBFileModal from './DownloadDBFileModal'
 
 import styles from './List.module.less'
 import { telemetry } from '../../utils/telemetry'
+import { shouldRefetchSlowQueryOnSubmit } from '../../utils/submit'
 
 const { Option } = Select
 
@@ -330,12 +331,17 @@ function List() {
 
   function handleFormSubmit(values: any) {
     telemetry.clickQueryButton()
-    const { term, digest } = values
-    setQueryParams({ term, digest })
-    setTimeout(() => {
-      // wrapped in setTimeout, to get the updated term and digest values
+    const { term: nextTerm, digest: nextDigest } = values
+    if (
+      shouldRefetchSlowQueryOnSubmit(
+        { term, digest },
+        { term: nextTerm, digest: nextDigest }
+      )
+    ) {
       refetchSlowQueryData()
-    })
+      return
+    }
+    setQueryParams({ term: nextTerm, digest: nextDigest })
   }
 
   const navigate = useNavigate()

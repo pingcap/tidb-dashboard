@@ -412,6 +412,14 @@ export function TopSQLList() {
   )
 
   const chartRef = useRef<any>(null)
+  const isMountedRef = useRef(true)
+
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
 
   // only for clinic
   const clusterInfo = useMemo(() => {
@@ -632,9 +640,10 @@ export function TopSQLList() {
                 onRefresh={async () => {
                   const prevInstance = instance
                   const nextInstances = await fetchInstances(timeRange)
-                  if (!nextInstances) return
+                  if (!isMountedRef.current || !nextInstances) return
                   const nextInstance = syncSelectedInstance(nextInstances)
                   if (
+                    isMountedRef.current &&
                     shouldManuallyFetchTopSQLOnRefresh(
                       prevInstance,
                       nextInstance
@@ -825,8 +834,9 @@ const useTopSQLData = (
 
   useEffect(() => {
     const requestController = latestSummaryRequest.current
+    requestController.reset()
     return () => {
-      requestController.cancel()
+      requestController.dispose()
     }
   }, [])
 
@@ -836,6 +846,9 @@ const useTopSQLData = (
       _timeRange: TimeRange,
       _limit: number | 5
     ) => {
+      if (latestSummaryRequest.current.isDisposed()) {
+        return
+      }
       if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
         latestSummaryRequest.current.cancel()
         setIsLoading(false)

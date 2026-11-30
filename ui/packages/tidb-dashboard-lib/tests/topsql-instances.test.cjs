@@ -306,3 +306,146 @@ test('createLatestTopSQLSummaryRequest propagates non-cancel errors on latest re
   await assert.rejects(runPromise, /gateway timeout/)
   assert.equal(settled, 1)
 })
+
+test('createLatestTopSQLSummaryRequest keeps cancel reusable across invalid then valid selections', async () => {
+  const controller = createLatestTopSQLSummaryRequest()
+  const initial = deferred()
+  const validFirst = deferred()
+  const validSecond = deferred()
+  const canceled = []
+  const applied = []
+  let settled = 0
+
+  const isCancel = (err) => Boolean(err && err.__CANCEL__)
+  const cancelError = () =>
+    Object.assign(new Error('canceled'), { __CANCEL__: true })
+
+  const initialRun = controller.run(
+    (onCancel) => {
+      onCancel(() => {
+        canceled.push('initial')
+        initial.reject(cancelError())
+      })
+      return initial.promise
+    },
+    {
+      isCancel,
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  // Selecting an invalid/disallowed instance cancels the pending request without disposing.
+  controller.cancel()
+  assert.equal(await initialRun, undefined)
+  assert.deepEqual(canceled, ['initial'])
+
+  const validFirstRun = controller.run(
+    (onCancel) => {
+      onCancel(() => {
+        canceled.push('validFirst')
+        validFirst.reject(cancelError())
+      })
+      return validFirst.promise
+    },
+    {
+      isCancel,
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  const validSecondRun = controller.run(
+    (onCancel) => {
+      onCancel(() => {
+        canceled.push('validSecond')
+        validSecond.reject(cancelError())
+      })
+      return validSecond.promise
+    },
+    {
+      isCancel,
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  assert.equal(await validFirstRun, undefined)
+  assert.deepEqual(canceled, ['initial', 'validFirst'])
+
+  validSecond.resolve('valid-latest')
+  assert.equal(await validSecondRun, 'valid-latest')
+  assert.deepEqual(applied, ['valid-latest'])
+  assert.equal(settled, 1)
+})
+
+test('createLatestTopSQLSummaryRequest dispose blocks subsequent runs until reset', async () => {
+  const controller = createLatestTopSQLSummaryRequest()
+  const inFlight = deferred()
+  const canceled = []
+  const started = []
+  const applied = []
+  let settled = 0
+  let postDisposeRequested = false
+
+  const firstRun = controller.run(
+    (onCancel) => {
+      onCancel(() => canceled.push('inFlight'))
+      return inFlight.promise
+    },
+    {
+      onStart: () => started.push('first'),
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  controller.dispose()
+  assert.equal(controller.isDisposed(), true)
+  inFlight.resolve('stale')
+  assert.equal(await firstRun, undefined)
+  assert.deepEqual(canceled, ['inFlight'])
+
+  const skippedRun = await controller.run(
+    () => {
+      postDisposeRequested = true
+      return Promise.resolve('should-not-run')
+    },
+    {
+      onStart: () => started.push('skipped'),
+      onResponse: (data) => applied.push(data),
+      onSettled: () => {
+        settled += 1
+      }
+    }
+  )
+
+  assert.equal(skippedRun, undefined)
+  assert.equal(postDisposeRequested, false)
+  assert.deepEqual(started, ['first'])
+  assert.deepEqual(applied, [])
+  assert.equal(settled, 0)
+
+  // StrictMode remount resets disposed state.
+  controller.reset()
+  assert.equal(controller.isDisposed(), false)
+  const remounted = await controller.run(() => Promise.resolve('remounted'), {
+    onStart: () => started.push('remounted'),
+    onResponse: (data) => applied.push(data),
+    onSettled: () => {
+      settled += 1
+    }
+  })
+  assert.equal(remounted, 'remounted')
+  assert.deepEqual(started, ['first', 'remounted'])
+  assert.deepEqual(applied, ['remounted'])
+  assert.equal(settled, 1)
+})

@@ -35,6 +35,7 @@ export interface LatestTopSQLSummaryRequestOptions<T> {
 export function createLatestTopSQLSummaryRequest() {
   let sequence = 0
   let cancelCurrent: (() => void) | null = null
+  let disposed = false
 
   const cancel = () => {
     sequence += 1
@@ -43,10 +44,24 @@ export function createLatestTopSQLSummaryRequest() {
     cancelPending?.()
   }
 
+  const dispose = () => {
+    disposed = true
+    cancel()
+  }
+
+  const reset = () => {
+    disposed = false
+  }
+
+  const isDisposed = () => disposed
+
   const run = async <T>(
     request: (onCancel: (cancelFn: () => void) => void) => Promise<T>,
     options: LatestTopSQLSummaryRequestOptions<T>
   ): Promise<T | undefined> => {
+    if (disposed) {
+      return undefined
+    }
     const requestId = ++sequence
     const cancelPending = cancelCurrent
     cancelCurrent = null
@@ -56,31 +71,33 @@ export function createLatestTopSQLSummaryRequest() {
 
     try {
       const data = await request((cancelFn) => {
-        if (requestId === sequence) {
+        if (!disposed && requestId === sequence) {
           cancelCurrent = cancelFn
         } else {
           cancelFn()
         }
       })
-      if (requestId !== sequence) {
+      if (disposed || requestId !== sequence) {
         return undefined
       }
       options.onResponse(data)
       return data
     } catch (err) {
-      if (options.isCancel?.(err) || requestId !== sequence) {
+      if (disposed || options.isCancel?.(err) || requestId !== sequence) {
         return undefined
       }
       throw err
     } finally {
       if (requestId === sequence) {
         cancelCurrent = null
-        options.onSettled?.()
+        if (!disposed) {
+          options.onSettled?.()
+        }
       }
     }
   }
 
-  return { run, cancel }
+  return { run, cancel, dispose, reset, isDisposed }
 }
 
 // A stale catalog must neither change the selected instance nor stop the spinner.

@@ -15,7 +15,7 @@ import './KeyViz.less'
 import { useChange } from '@lib/utils/useChange'
 import { isDistro } from '@lib/utils/distro'
 import { IKeyVizDataSource, KeyVizContext } from '../context'
-import { shouldFetchKeyVizHeatmap } from '../utils/queryGate'
+import { loadKeyVizConfig, shouldFetchKeyVizHeatmap } from '../utils/queryGate'
 
 // const CACHE_EXPRIE_SECS = 10
 
@@ -112,9 +112,8 @@ const KeyViz = () => {
     }
     try {
       setLoading(true)
-      const resp = await ctx!.ds.keyvisualConfigGet()
-      const config = resp.data
-      setConfig(config)
+      const nextConfig = await loadKeyVizConfig(ctx!.ds)
+      if (nextConfig) setConfig(nextConfig)
     } finally {
       setConfigLoaded(true)
       setLoading(false)

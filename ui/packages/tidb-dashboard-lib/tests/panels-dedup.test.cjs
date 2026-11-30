@@ -21,7 +21,7 @@ const { shouldFetchStatementList, getEffectiveStatementWindowSize } = loadTs(
 const { shouldRefetchSlowQueryOnSubmit } = loadTs(
   '../src/apps/SlowQuery/utils/submit.ts'
 )
-const { shouldFetchKeyVizHeatmap } = loadTs(
+const { loadKeyVizConfig, shouldFetchKeyVizHeatmap } = loadTs(
   '../src/apps/KeyViz/utils/queryGate.ts'
 )
 
@@ -139,6 +139,49 @@ test('KeyViz gates initial heatmap fetch until config status settles', () => {
     shouldFetchKeyVizHeatmap({
       configLoaded: true,
       autoCollectionDisabled: undefined
+    }),
+    true
+  )
+})
+
+test('a pending KeyViz config request times out and releases the initial heatmap gate', async (t) => {
+  const http = require('node:http')
+  const axios = require('axios')
+  let received
+  const pending = new Promise((resolve) => {
+    received = resolve
+  })
+  const server = http.createServer((_, res) => {
+    received()
+    // A missing client timeout would accept this late disabled response.
+    const late = setTimeout(
+      () => res.end('{"auto_collection_disabled":true}'),
+      8000
+    )
+    res.on('close', () => clearTimeout(late))
+  })
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => server.close())
+
+  let configLoaded = false
+  const request = loadKeyVizConfig({
+    keyvisualConfigGet: (options) =>
+      axios.get(`http://127.0.0.1:${server.address().port}/config`, {
+        ...options,
+        proxy: false
+      })
+  }).finally(() => {
+    configLoaded = true
+  })
+
+  await pending
+  assert.equal(shouldFetchKeyVizHeatmap({ configLoaded }), false)
+  const config = await request
+  assert.equal(config, undefined)
+  assert.equal(
+    shouldFetchKeyVizHeatmap({
+      configLoaded,
+      autoCollectionDisabled: config?.auto_collection_disabled
     }),
     true
   )

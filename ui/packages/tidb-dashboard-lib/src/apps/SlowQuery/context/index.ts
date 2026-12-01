@@ -38,7 +38,8 @@ export interface ISlowQueryDataSource {
     connectId?: string,
     digest?: string,
     timestamp?: number,
-    options?: ReqConfig
+    options?: ReqConfig,
+    queryId?: string
   ): AxiosPromise<SlowqueryModel>
 
   slowQueryDownloadTokenPost(

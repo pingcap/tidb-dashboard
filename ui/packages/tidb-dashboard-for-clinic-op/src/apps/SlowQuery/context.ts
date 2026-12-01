@@ -1,6 +1,6 @@
+import i18next from 'i18next'
 import {
   ISlowQueryDataSource,
-  ISlowQueryEvent,
   ISlowQueryContext,
   ReqConfig
 } from '@pingcap/tidb-dashboard-lib'
@@ -13,11 +13,28 @@ export type DsExtra = {
   itemID: string
   beginTime: number
   endTime: number
-  curQueryID: string
 }
+
+type ClinicSlowQuery = {
+  id?: string
+  digest?: string
+  connection_id?: string | number
+  timestamp?: number
+}
+
+const LEGACY_LOOKUP_LIMIT = 100
 
 class DataSource implements ISlowQueryDataSource {
   constructor(public extra: DsExtra) {}
+
+  private get requestParams() {
+    return {
+      xCsrfToken: client.getToken(),
+      oid: this.extra.oid,
+      cid: this.extra.cid,
+      itemID: this.extra.itemID
+    }
+  }
 
   getDatabaseList(beginTime: number, endTime: number, options?: ReqConfig) {
     // return Promise.reject(new Error('no need to implemented'))
@@ -69,10 +86,7 @@ class DataSource implements ISlowQueryDataSource {
   ) {
     return client.getInstance().orgsOidClustersCidSlowqueriesGet(
       {
-        xCsrfToken: client.getToken(),
-        oid: this.extra.oid,
-        itemID: this.extra.itemID,
-        cid: this.extra.cid,
+        ...this.requestParams,
         beginTime,
         endTime,
         db,
@@ -87,19 +101,61 @@ class DataSource implements ISlowQueryDataSource {
     )
   }
 
-  slowQueryDetailGet(
+  private async resolveLegacyQueryId(
     connectId?: string,
     digest?: string,
     timestamp?: number,
     options?: ReqConfig
   ) {
+    const second = Math.floor(timestamp ?? NaN)
+    const lookupError = new Error(i18next.t('error.api.slow_query.legacy_link'))
+    if (!connectId || !digest || !Number.isSafeInteger(second) || second <= 0) {
+      throw lookupError
+    }
+
+    const { data } = await client
+      .getInstance()
+      .orgsOidClustersCidSlowqueriesGet(
+        {
+          ...this.requestParams,
+          beginTime: second,
+          endTime: second + 1,
+          digest,
+          limit: LEGACY_LOOKUP_LIMIT
+        },
+        options
+      )
+    // The list can include other digests. A capped result cannot prove uniqueness.
+    if (data.length >= LEGACY_LOOKUP_LIMIT) {
+      throw lookupError
+    }
+    const matches = (data as ClinicSlowQuery[]).filter(
+      (row) =>
+        row.digest === digest &&
+        row.connection_id != null &&
+        String(row.connection_id) === connectId &&
+        row.timestamp === second
+    )
+    if (matches.length !== 1 || !matches[0].id) {
+      throw lookupError
+    }
+    return matches[0].id
+  }
+
+  async slowQueryDetailGet(
+    connectId?: string,
+    digest?: string,
+    timestamp?: number,
+    options?: ReqConfig,
+    queryId?: string
+  ) {
+    const id =
+      queryId ||
+      (await this.resolveLegacyQueryId(connectId, digest, timestamp, options))
     return client.getInstance().orgsOidClustersCidSlowqueriesQueryidGet(
       {
-        xCsrfToken: client.getToken(),
-        oid: this.extra.oid,
-        itemID: this.extra.itemID,
-        cid: this.extra.cid,
-        queryid: this.extra.curQueryID
+        ...this.requestParams,
+        queryid: id
       },
       options
     )
@@ -117,17 +173,8 @@ class DataSource implements ISlowQueryDataSource {
   }
 }
 
-class EventHandler implements ISlowQueryEvent {
-  constructor(public extra: DsExtra) {}
-
-  selectSlowQueryItem(item: any) {
-    this.extra.curQueryID = item.id
-  }
-}
-
 export const ctx: (extra: DsExtra) => ISlowQueryContext = (extra) => ({
   ds: new DataSource(extra),
-  event: new EventHandler(extra),
   cfg: {
     apiPathBase: client.getBasePath(),
     enableExport: false,

@@ -15,7 +15,6 @@ export interface InstanceSelectProps {
   value: TopsqlInstanceItem | null
   onChange: (instance: TopsqlInstanceItem) => void
   instances: TopsqlInstanceItem[]
-  loading?: boolean
   disabled?: boolean
   onDropdownVisibleChange?: (visible: boolean) => void
 }

@@ -55,6 +55,21 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
+<<<<<<< HEAD
+=======
+import {
+  getTopSQLBucketSeconds,
+  normalizeTopSQLResponse
+} from '../../utils/response'
+import {
+  createLatestTopSQLInstanceRequest,
+  createLatestTopSQLSummaryRequest,
+  isSameTopSQLInstance,
+  isTopSQLInstanceAllowed,
+  resolveTopSQLInstance,
+  shouldManuallyFetchTopSQLOnRefresh
+} from '../../utils/instances'
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
 import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
 
 const { Option } = Select
@@ -208,6 +223,7 @@ export function TopSQLList() {
 
   const {
     topSQLData,
+    readBucketSeconds,
     isLoading: isDataLoading,
     updateTopSQLData
   } = useTopSQLData(
@@ -600,6 +616,7 @@ export function TopSQLList() {
                 orderBy={orderBy}
                 timeRangeTimestamp={toTimeRangeValue(timeRange)}
                 timeWindowSize={timeWindowSize}
+                readBucketSeconds={readBucketSeconds}
                 ref={chartRef}
               />
             </div>
@@ -660,7 +677,15 @@ const useTopSQLData = (
 ) => {
   const ctx = useContext(TopSQLContext)
 
+<<<<<<< HEAD
   const [topSQLData, setTopSQLData] = useState<any[]>([])
+=======
+  const [summary, setSummary] = useState({
+    data: [] as any[],
+    readBucketSeconds: 1
+  })
+  const latestSummaryRequest = useRef(createLatestTopSQLSummaryRequest())
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
   const [isLoading, setIsLoading] = useState(false)
   const updateTopSQLData = useMemoizedFn(
     async (
@@ -668,7 +693,19 @@ const useTopSQLData = (
       _timeRange: TimeRange,
       _limit: number | 5
     ) => {
+<<<<<<< HEAD
       if (!_instance) {
+=======
+      if (latestSummaryRequest.current.isDisposed()) {
+        return
+      }
+      if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
+        latestSummaryRequest.current.cancel()
+        setIsLoading(false)
+        if (ctx?.cfg.preserveResponseOrder) {
+          setSummary({ data: [], readBucketSeconds: 1 })
+        }
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
         return
       }
 
@@ -736,16 +773,124 @@ const useTopSQLData = (
             item.timestamp_sec = item.timestamp_sec?.filter((_, index) =>
               filterFn(index)
             )
+<<<<<<< HEAD
             // Filter the corresponding data arrays
             if (item.cpu_time_ms) {
               item.cpu_time_ms = item.cpu_time_ms.filter((_, index) =>
                 filterFn(index)
               )
+=======
+            .then((resp) => resp.data)
+        },
+        {
+          isCancel: axios.isCancel,
+          onStart: () => {
+            if (ctx?.cfg.preserveResponseOrder)
+              setSummary({ data: [], readBucketSeconds: 1 })
+            setIsLoading(true)
+          },
+          onSettled: () => {
+            setIsLoading(false)
+          },
+          onResponse: (dataResp) => {
+            const readBucketSeconds = getTopSQLBucketSeconds(
+              timeWindowSize,
+              end - start,
+              ctx?.ds.summaryBucketPolicy
+            )
+            if (ctx?.cfg.preserveResponseOrder) {
+              setSummary({
+                readBucketSeconds,
+                data: normalizeTopSQLResponse(
+                  dataResp.data || [],
+                  `${_instance.instance_type}:${_instance.instance}`
+                ).map((record) => ({
+                  ...record,
+                  sql_text: formatSql(record.sql_text || '')
+                }))
+              })
+              return
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
             }
             if (item.network_bytes) {
               item.network_bytes = item.network_bytes.filter((_, index) =>
                 filterFn(index)
               )
+<<<<<<< HEAD
+=======
+
+              data.forEach((d) => {
+                d.sql_text = formatSql(d.sql_text)
+                d.plans?.forEach((item) => {
+                  // Filter data based on orderBy dimension
+                  let filterFn: (index: number) => boolean
+                  switch (orderBy) {
+                    case OrderBy.NetworkBytes:
+                      filterFn = (index: number) =>
+                        !!item.network_bytes?.[index]
+                      break
+                    case OrderBy.LogicalIoBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_io_bytes?.[index]
+                      break
+                    case OrderBy.LogicalReadBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_read_bytes?.[index]
+                      break
+                    case OrderBy.LogicalWriteBytes:
+                      filterFn = (index: number) =>
+                        !!item.logical_write_bytes?.[index]
+                      break
+                    case OrderBy.RocksdbBlockReadCount:
+                      filterFn = (index: number) =>
+                        !!item.rocksdb_block_read_count?.[index]
+                      break
+                    case OrderBy.CpuTime:
+                    default:
+                      filterFn = (index: number) => !!item.cpu_time_ms?.[index]
+                      break
+                  }
+                  item.timestamp_sec = item.timestamp_sec?.filter((_, index) =>
+                    filterFn(index)
+                  )
+                  // Filter the corresponding data arrays
+                  if (item.cpu_time_ms) {
+                    item.cpu_time_ms = item.cpu_time_ms.filter((_, index) =>
+                      filterFn(index)
+                    )
+                  }
+                  if (item.network_bytes) {
+                    item.network_bytes = item.network_bytes.filter((_, index) =>
+                      filterFn(index)
+                    )
+                  }
+                  if (item.logical_io_bytes) {
+                    item.logical_io_bytes = item.logical_io_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.logical_read_bytes) {
+                    item.logical_read_bytes = item.logical_read_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.logical_write_bytes) {
+                    item.logical_write_bytes = item.logical_write_bytes.filter(
+                      (_, index) => filterFn(index)
+                    )
+                  }
+                  if (item.rocksdb_block_read_count) {
+                    item.rocksdb_block_read_count =
+                      item.rocksdb_block_read_count.filter((_, index) =>
+                        filterFn(index)
+                      )
+                  }
+
+                  item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
+                })
+              })
+              setSummary({ data, readBucketSeconds })
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
             }
             if (item.logical_io_bytes) {
               item.logical_io_bytes = item.logical_io_bytes.filter((_, index) =>
@@ -767,6 +912,46 @@ const useTopSQLData = (
                 item.rocksdb_block_read_count.filter((_, index) =>
                   filterFn(index)
                 )
+<<<<<<< HEAD
+=======
+                // Filter the corresponding data arrays
+                if (d.cpu_time_ms) {
+                  d.cpu_time_ms = d.cpu_time_ms.filter((_, index) =>
+                    filterFn(index)
+                  )
+                }
+                if (byItem.network_bytes) {
+                  byItem.network_bytes = byItem.network_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_io_bytes) {
+                  byItem.logical_io_bytes = byItem.logical_io_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_read_bytes) {
+                  byItem.logical_read_bytes = byItem.logical_read_bytes.filter(
+                    (_, index) => filterFn(index)
+                  )
+                }
+                if (byItem.logical_write_bytes) {
+                  byItem.logical_write_bytes =
+                    byItem.logical_write_bytes.filter((_, index) =>
+                      filterFn(index)
+                    )
+                }
+                if (byItem.rocksdb_block_read_count) {
+                  byItem.rocksdb_block_read_count =
+                    byItem.rocksdb_block_read_count.filter((_, index) =>
+                      filterFn(index)
+                    )
+                }
+
+                d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
+              })
+              setSummary({ data, readBucketSeconds })
+>>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
             }
 
             item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
@@ -858,7 +1043,12 @@ const useTopSQLData = (
     updateTopSQLData(instance, timeRange, limit)
   }, [instance, timeRange, limit, groupBy, orderBy, updateTopSQLData])
 
-  return { topSQLData, isLoading, updateTopSQLData }
+  return {
+    topSQLData: summary.data,
+    readBucketSeconds: summary.readBucketSeconds,
+    isLoading,
+    updateTopSQLData
+  }
 }
 
 const useTopSQLConfig = () => {

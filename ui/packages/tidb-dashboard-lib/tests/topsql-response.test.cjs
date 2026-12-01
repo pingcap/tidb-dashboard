@@ -19,7 +19,7 @@ const {
   normalizeTopSQLResponse,
   getTopSQLRecordKey,
   getResponseMetricTotal,
-  inferTopSQLBucketSeconds,
+  getTopSQLBucketSeconds,
   buildResponseChartData
 } = compiled.exports
 
@@ -195,72 +195,6 @@ test('plan identity follows its digest when the backend changes plan order', () 
   assert.equal(new Set(repeated.map((plan) => plan.responseKey)).size, 4)
 })
 
-test('inferTopSQLBucketSeconds derives actual interval from returned timestamps', () => {
-  assert.equal(
-    inferTopSQLBucketSeconds(
-      [
-        {
-          plans: [{ timestamp_sec: [1796004900, 1796004960, 1796005020] }]
-        }
-      ],
-      120
-    ),
-    60
-  )
-
-  assert.equal(
-    inferTopSQLBucketSeconds(
-      [
-        {
-          plans: [{ timestamp_sec: [1796004900, 1796005080] }]
-        }
-      ],
-      60
-    ),
-    180
-  )
-
-  // Combines sparse series and ignores duplicate/invalid timestamps
-  assert.equal(
-    inferTopSQLBucketSeconds(
-      [
-        {
-          plans: [
-            { timestamp_sec: [0, NaN, 1796004900, 1796005080] },
-            { timestamp_sec: [1796004900, 1796004960] }
-          ]
-        },
-        {
-          plans: [{ timestamp_sec: [1796005020, 1796005080] }]
-        }
-      ],
-      300
-    ),
-    60
-  )
-
-  // Summary-by records store timestamp_sec directly on the item
-  assert.equal(
-    inferTopSQLBucketSeconds(
-      [{ timestamp_sec: [1796004900, 1796004960] }],
-      300
-    ),
-    60
-  )
-
-  // Fewer than two distinct timestamps falls back cleanly
-  assert.equal(
-    inferTopSQLBucketSeconds(
-      [{ plans: [{ timestamp_sec: [1796004900] }] }],
-      60
-    ),
-    60
-  )
-  assert.equal(inferTopSQLBucketSeconds([], 60), 60)
-  assert.equal(inferTopSQLBucketSeconds([], 0), 1)
-  assert.equal(inferTopSQLBucketSeconds([], NaN), 1)
-})
-
 test('buildResponseChartData converts rocksdb_block_read counts to per-second rate without altering other metrics', () => {
   const normalized60s = normalizeTopSQLResponse(
     [
@@ -332,16 +266,39 @@ test('buildResponseChartData converts rocksdb_block_read counts to per-second ra
   ])
 })
 
-test('zero-read buckets retain their width when only nonzero points are plotted', () => {
-  const plan = {
-    timestamp_sec: [120, 180, 240],
-    rocksdb_block_read_count: [120, 0, 120]
+test('missing buckets never widen the rate divisor', () => {
+  const records = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q',
+        plans: [
+          { timestamp_sec: [120, 240], rocksdb_block_read_count: [120, 120] }
+        ]
+      }
+    ],
+    'tikv:store'
+  )
+  for (const width of [
+    getTopSQLBucketSeconds(60, 3600),
+    getTopSQLBucketSeconds(180, 3600, 'deltalake')
+  ]) {
+    const chart = buildResponseChartData(records, 'rocksdb_block_read', width)
+    assert.deepEqual(Object.values(chart)[0], [
+      [120000, 2],
+      [240000, 2]
+    ])
   }
-  for (const records of [[{ plans: [plan] }], [plan]]) {
-    const width = inferTopSQLBucketSeconds(records, 180)
-    const rates = plan.rocksdb_block_read_count
-      .filter(Boolean)
-      .map((count) => count / width)
-    assert.deepEqual(rates, [2, 2])
+})
+
+test('Delta Lake buckets follow integer division and whole-minute boundaries', () => {
+  for (const [range, expected] of [
+    [9000, 60],
+    [9149, 60],
+    [9150, 120],
+    [18000, 120],
+    [18150, 180]
+  ]) {
+    assert.equal(getTopSQLBucketSeconds(17, range, 'deltalake'), expected)
+    assert.equal(getTopSQLBucketSeconds(17, range), 17)
   }
 })

@@ -81,55 +81,18 @@ export function getResponseMetricTotal(
   )
 }
 
-export interface TopSQLBucketRecord {
-  timestamp_sec?: number[]
-  plans?: Array<{ timestamp_sec?: number[] }>
-}
-
-function collectBucketTimestamps(
-  timestamps: number[] | undefined,
-  uniqueSeconds: Set<number>
-) {
-  timestamps?.forEach((ts) => {
-    if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) {
-      uniqueSeconds.add(ts)
-    }
-  })
-}
-
-// Backends such as O11Y Delta Lake may return buckets wider or narrower than
-// the client's requested `window` param, so infer the actual bucket duration
-// in seconds from the raw timestamp_sec grid before zero-value points are filtered.
-export function inferTopSQLBucketSeconds(
-  records: TopSQLBucketRecord[] = [],
-  fallbackWindowSeconds = 1
+// ng-monitoring aggregates over the requested window. Clinic Cloud routes to
+// O11Y Delta Lake, which divides the range by 150 using integer seconds,
+// then rounds up to whole minutes with a one-minute minimum.
+export function getTopSQLBucketSeconds(
+  requestedWindowSeconds: number,
+  rangeSeconds: number,
+  policy?: 'deltalake'
 ): number {
-  const uniqueSeconds = new Set<number>()
-  records.forEach((record) => {
-    collectBucketTimestamps(record.timestamp_sec, uniqueSeconds)
-    record.plans?.forEach((plan) => {
-      collectBucketTimestamps(plan.timestamp_sec, uniqueSeconds)
-    })
-  })
-  const sorted = Array.from(uniqueSeconds).sort((a, b) => a - b)
-  let minDeltaSeconds = Infinity
-  for (let i = 1; i < sorted.length; i++) {
-    const delta = sorted[i] - sorted[i - 1]
-    if (delta > 0 && delta < minDeltaSeconds) {
-      minDeltaSeconds = delta
-    }
+  if (policy === 'deltalake') {
+    return Math.max(1, Math.ceil(Math.floor(rangeSeconds / 150) / 60)) * 60
   }
-  if (Number.isFinite(minDeltaSeconds) && minDeltaSeconds > 0) {
-    return minDeltaSeconds
-  }
-  if (
-    typeof fallbackWindowSeconds === 'number' &&
-    Number.isFinite(fallbackWindowSeconds) &&
-    fallbackWindowSeconds > 0
-  ) {
-    return fallbackWindowSeconds
-  }
-  return 1
+  return requestedWindowSeconds
 }
 
 // Only combine plans within one response record; never rank or merge records.

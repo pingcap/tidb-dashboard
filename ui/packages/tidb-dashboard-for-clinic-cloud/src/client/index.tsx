@@ -49,6 +49,9 @@ type HandleError = 'default' | 'custom'
 
 function applyErrorHandlerInterceptor(instance: AxiosInstance) {
   instance.interceptors.response.use(undefined, async function (err) {
+    if (axios.isCancel(err)) {
+      return Promise.reject(err)
+    }
     const { response, config } = err
     const handleError = config.handleError as HandleError
     const method = (config.method as string).toLowerCase()

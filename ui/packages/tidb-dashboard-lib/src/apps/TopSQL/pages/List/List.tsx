@@ -56,7 +56,10 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
-import { normalizeTopSQLResponse } from '../../utils/response'
+import {
+  getTopSQLBucketSeconds,
+  normalizeTopSQLResponse
+} from '../../utils/response'
 import {
   createLatestTopSQLInstanceRequest,
   createLatestTopSQLSummaryRequest,
@@ -331,6 +334,7 @@ export function TopSQLList() {
   }
   const {
     topSQLData,
+    readBucketSeconds,
     isLoading: isDataLoading,
     updateTopSQLData
   } = useTopSQLData(
@@ -773,6 +777,7 @@ export function TopSQLList() {
                 orderBy={orderBy}
                 timeRangeTimestamp={toTimeRangeValue(timeRange)}
                 timeWindowSize={timeWindowSize}
+                readBucketSeconds={readBucketSeconds}
                 ref={chartRef}
               />
             </div>
@@ -833,7 +838,10 @@ const useTopSQLData = (
 ) => {
   const ctx = useContext(TopSQLContext)
 
-  const [topSQLData, setTopSQLData] = useState<any[]>([])
+  const [summary, setSummary] = useState({
+    data: [] as any[],
+    readBucketSeconds: 1
+  })
   const latestSummaryRequest = useRef(createLatestTopSQLSummaryRequest())
   const [isLoading, setIsLoading] = useState(false)
 
@@ -858,7 +866,7 @@ const useTopSQLData = (
         latestSummaryRequest.current.cancel()
         setIsLoading(false)
         if (ctx?.cfg.preserveResponseOrder) {
-          setTopSQLData([])
+          setSummary({ data: [], readBucketSeconds: 1 })
         }
         return
       }
@@ -897,23 +905,30 @@ const useTopSQLData = (
         {
           isCancel: axios.isCancel,
           onStart: () => {
-            if (ctx?.cfg.preserveResponseOrder) setTopSQLData([])
+            if (ctx?.cfg.preserveResponseOrder)
+              setSummary({ data: [], readBucketSeconds: 1 })
             setIsLoading(true)
           },
           onSettled: () => {
             setIsLoading(false)
           },
           onResponse: (dataResp) => {
+            const readBucketSeconds = getTopSQLBucketSeconds(
+              timeWindowSize,
+              end - start,
+              ctx?.ds.summaryBucketPolicy
+            )
             if (ctx?.cfg.preserveResponseOrder) {
-              setTopSQLData(
-                normalizeTopSQLResponse(
+              setSummary({
+                readBucketSeconds,
+                data: normalizeTopSQLResponse(
                   dataResp.data || [],
                   `${_instance.instance_type}:${_instance.instance}`
                 ).map((record) => ({
                   ...record,
                   sql_text: formatSql(record.sql_text || '')
                 }))
-              )
+              })
               return
             }
 
@@ -998,7 +1013,7 @@ const useTopSQLData = (
                   item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
                 })
               })
-              setTopSQLData(data)
+              setSummary({ data, readBucketSeconds })
             }
 
             if (
@@ -1081,7 +1096,7 @@ const useTopSQLData = (
 
                 d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
               })
-              setTopSQLData(data)
+              setSummary({ data, readBucketSeconds })
             }
           }
         }
@@ -1093,7 +1108,12 @@ const useTopSQLData = (
     updateTopSQLData(instance, timeRange, limit)
   }, [instance, timeRange, limit, groupBy, orderBy, updateTopSQLData])
 
-  return { topSQLData, isLoading, updateTopSQLData }
+  return {
+    topSQLData: summary.data,
+    readBucketSeconds: summary.readBucketSeconds,
+    isLoading,
+    updateTopSQLData
+  }
 }
 
 const useTopSQLConfig = () => {

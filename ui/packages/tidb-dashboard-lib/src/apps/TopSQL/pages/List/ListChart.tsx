@@ -25,6 +25,7 @@ import {
 export interface ListChartProps {
   data: any[]
   timeWindowSize: number
+  readBucketSeconds: number
   groupBy: string
   orderBy: OrderBy
   timeRangeTimestamp: [number, number]
@@ -73,7 +74,7 @@ const getAxisTickFormatter = (orderBy: OrderBy) => {
         getValueFormat('bytes')(v, decimals)
     case OrderBy.RocksdbBlockReadCount:
       return (v: number, decimals: number) =>
-        getValueFormat('short')(v, decimals)
+        getValueFormat('iops')(v, decimals)
     case OrderBy.CpuTime:
     default:
       return (v: number, decimals: number) => getValueFormat('ms')(v, decimals)
@@ -88,6 +89,7 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       groupBy,
       orderBy,
       timeWindowSize,
+      readBucketSeconds,
       timeRangeTimestamp,
       showKeyspace
     },
@@ -102,13 +104,15 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       groupBy,
       orderBy,
       timeWindowSize,
+      readBucketSeconds,
       timeRangeTimestamp
     })
     const { chartData } = useChartData(
       bundle.data,
       bundle.groupBy,
       bundle.orderBy,
-      preserveResponseOrder
+      preserveResponseOrder,
+      bundle.readBucketSeconds
     )
     const { digestMap } = useDigestMap(
       bundle.data,
@@ -125,8 +129,15 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
     }, [bundle.data, preserveResponseOrder])
 
     useChange(() => {
-      setBundle({ data, groupBy, orderBy, timeWindowSize, timeRangeTimestamp })
-    }, [data, groupBy, orderBy])
+      setBundle({
+        data,
+        groupBy,
+        orderBy,
+        timeWindowSize,
+        readBucketSeconds,
+        timeRangeTimestamp
+      })
+    }, [data, groupBy, orderBy, readBucketSeconds])
 
     return (
       <Chart ref={ref}>
@@ -245,16 +256,23 @@ function useChartData(
   seriesDataO: any[],
   groupBy: string,
   orderBy: OrderBy,
-  preserveResponseOrder: boolean
+  preserveResponseOrder: boolean,
+  readBucketSeconds: number
 ) {
   let chartData: Record<string, Array<[number, number]>> = {}
   chartData = useMemo(() => {
     if (preserveResponseOrder)
-      return buildResponseChartData(seriesDataO || [], orderBy)
+      return buildResponseChartData(
+        seriesDataO || [],
+        orderBy,
+        readBucketSeconds
+      )
+    if (!seriesDataO) {
+      return {}
+    }
+    const bucketSeconds =
+      orderBy === OrderBy.RocksdbBlockReadCount ? readBucketSeconds : 1
     if (isQueryAggLevel(groupBy)) {
-      if (!seriesDataO) {
-        return {}
-      }
       let seriesData = seriesDataO as TopsqlSummaryItem[]
       // Group by SQL digest + timestamp and sum their values
       const valuesByDigestAndTs: Record<string, Record<number, number>> = {}
@@ -321,7 +339,10 @@ function useChartData(
         const valuesByTs = valuesByDigestAndTs[digest]
         for (const ts in valuesByTs) {
           const value = valuesByTs[ts]
-          datum.push([Number(ts), value])
+          datum.push([
+            Number(ts),
+            bucketSeconds === 1 ? value : value / bucketSeconds
+          ])
         }
 
         datumByDigest[digest] = datum
@@ -329,9 +350,6 @@ function useChartData(
 
       return datumByDigest
     } else {
-      if (!seriesDataO) {
-        return {}
-      }
       let seriesData = seriesDataO as TopsqlSummaryByItem[]
       const datumBy: Record<string, Array<[number, number]>> = {}
 
@@ -362,13 +380,16 @@ function useChartData(
         series.timestamp_sec?.forEach((t, i) => {
           const value = getValue(series, i)
           if (value > 0) {
-            datumBy[key].push([t, value])
+            datumBy[key].push([
+              t,
+              bucketSeconds === 1 ? value : value / bucketSeconds
+            ])
           }
         })
       })
       return datumBy
     }
-  }, [seriesDataO, groupBy, orderBy, preserveResponseOrder])
+  }, [seriesDataO, groupBy, orderBy, preserveResponseOrder, readBucketSeconds])
 
   return {
     chartData

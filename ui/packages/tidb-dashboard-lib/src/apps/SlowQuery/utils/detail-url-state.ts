@@ -1,11 +1,27 @@
 import useUrlState from '@ahooksjs/use-url-state'
+import type { SlowqueryModel } from '@lib/client'
 
 type DetailUrlState = Partial<
-  Record<'digest' | 'connection_id' | 'timestamp', string>
+  Record<'digest' | 'connection_id' | 'timestamp' | 'queryid', string>
 >
 
+export function getSlowQueryDetailPath(
+  row: SlowqueryModel & { id?: string },
+  path = '/slow_query/detail'
+) {
+  const params = new URLSearchParams({
+    digest: row.digest ?? '',
+    connection_id: String(row.connection_id ?? ''),
+    timestamp: String(row.timestamp ?? '')
+  })
+  if (row.id) {
+    params.set('queryid', row.id)
+  }
+  return `${path}?${params}`
+}
+
 export function useSlowQueryDetailUrlState() {
-  const [queryParams, _] = useUrlState<DetailUrlState>()
+  const [queryParams] = useUrlState<DetailUrlState>()
 
   // digest
   const digest = queryParams.digest ?? ''
@@ -17,6 +33,7 @@ export function useSlowQueryDetailUrlState() {
   return {
     digest,
     connectionId,
-    timestamp
+    timestamp,
+    queryId: queryParams.queryid
   }
 }

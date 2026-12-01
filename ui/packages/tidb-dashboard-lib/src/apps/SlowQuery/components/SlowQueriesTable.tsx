@@ -6,6 +6,7 @@ import openLink from '@lib/utils/openLink'
 import { useNavigate } from 'react-router-dom'
 
 import { SlowQueryContext } from '../context'
+import { getSlowQueryDetailPath } from '../utils/detail-url-state'
 
 interface Props extends Partial<ICardTableProps> {
   controller: ISlowQueryTableController
@@ -14,7 +15,7 @@ interface Props extends Partial<ICardTableProps> {
 
 function SlowQueriesTable({
   controller,
-  detailPathPrefix = '/slow_query/detail',
+  detailPathPrefix,
   ...restProps
 }: Props) {
   const ctx = useContext(SlowQueryContext)
@@ -23,11 +24,7 @@ function SlowQueriesTable({
     (rec, idx, ev: React.MouseEvent<HTMLElement>) => {
       ctx?.event?.selectSlowQueryItem(rec)
       controller.saveClickedItemIndex(idx)
-      openLink(
-        `/slow_query/detail?digest=${rec.digest}&connection_id=${rec.connection_id}&timestamp=${rec.timestamp}`,
-        ev,
-        navigate
-      )
+      openLink(getSlowQueryDetailPath(rec, detailPathPrefix), ev, navigate)
     }
   )
 

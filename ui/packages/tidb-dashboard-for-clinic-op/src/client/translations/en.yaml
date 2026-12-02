@@ -10,6 +10,7 @@ error:
         invalid_code: Authorization Code is invalid or expired
         insufficient_priv: The user does not have sufficient privileges to access {{distro.tidb}} Dashboard.
     slow_query:
+      legacy_link: This link could not identify a single slow query. Open the slow query list and select the record.
       export_no_data: No slow queires can be exported
     statement:
       export_no_data: No statements can be exported

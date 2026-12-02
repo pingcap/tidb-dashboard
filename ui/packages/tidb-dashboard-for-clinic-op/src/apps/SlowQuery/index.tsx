@@ -20,8 +20,7 @@ function getDsExtra(): DsExtra {
     cid,
     itemID,
     beginTime,
-    endTime,
-    curQueryID: ''
+    endTime
   }
 }
 

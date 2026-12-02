@@ -33,15 +33,27 @@ const SLOW_QUERY_DETAIL_EXPAND = 'slow_query.detail_expand'
 
 function useSlowQueryDetailData() {
   const ctx = useContext(SlowQueryContext)
-  const { digest, connectionId, timestamp } = useSlowQueryDetailUrlState()
+  const { digest, connectionId, timestamp, queryId } =
+    useSlowQueryDetailUrlState()
 
   const query = useQuery({
-    queryKey: ['slow_query', 'detail', digest, connectionId, timestamp],
+    queryKey: [
+      'slow_query',
+      'detail',
+      digest,
+      connectionId,
+      timestamp,
+      queryId
+    ],
     queryFn: () => {
       return ctx?.ds
-        .slowQueryDetailGet(connectionId, digest, timestamp, {
-          handleError: 'custom'
-        })
+        .slowQueryDetailGet(
+          connectionId,
+          digest,
+          timestamp,
+          { handleError: 'custom' },
+          queryId
+        )
         .then((res) => res.data)
     }
   })

@@ -19,6 +19,7 @@ const {
   normalizeTopSQLResponse,
   getTopSQLRecordKey,
   getResponseMetricTotal,
+  getTopSQLBucketSeconds,
   buildResponseChartData
 } = compiled.exports
 
@@ -192,4 +193,112 @@ test('plan identity follows its digest when the backend changes plan order', () 
     {}
   ])
   assert.equal(new Set(repeated.map((plan) => plan.responseKey)).size, 4)
+})
+
+test('buildResponseChartData converts rocksdb_block_read counts to per-second rate without altering other metrics', () => {
+  const normalized60s = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q1',
+        plans: [
+          {
+            plan_digest: 'p1',
+            timestamp_sec: [1796004900, 1796004960],
+            rocksdb_block_read_count: [4200, 0],
+            cpu_time_ms: [120, 60],
+            network_bytes: [6000, 1200]
+          },
+          {
+            plan_digest: 'p2',
+            timestamp_sec: [1796004900, 1796004960],
+            rocksdb_block_read_count: [1800, 0],
+            cpu_time_ms: [30, 10],
+            network_bytes: [600, 0]
+          }
+        ]
+      }
+    ],
+    'tikv:store-1'
+  )
+
+  const normalized180s = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q1',
+        plans: [
+          {
+            plan_digest: 'p1',
+            timestamp_sec: [1796004900, 1796005080],
+            rocksdb_block_read_count: [18000, 9000]
+          }
+        ]
+      }
+    ],
+    'tikv:store-1'
+  )
+
+  const rate60 = buildResponseChartData(normalized60s, 'rocksdb_block_read', 60)
+  assert.deepEqual(Object.values(rate60)[0], [
+    [1796004900000, 100],
+    [1796004960000, 0]
+  ])
+
+  const rate180 = buildResponseChartData(
+    normalized180s,
+    'rocksdb_block_read',
+    180
+  )
+  assert.deepEqual(Object.values(rate180)[0], [
+    [1796004900000, 100],
+    [1796005080000, 50]
+  ])
+
+  const cpu = buildResponseChartData(normalized60s, 'cpu', 120)
+  assert.deepEqual(Object.values(cpu)[0], [
+    [1796004900000, 150],
+    [1796004960000, 70]
+  ])
+
+  const network = buildResponseChartData(normalized60s, 'network', 120)
+  assert.deepEqual(Object.values(network)[0], [
+    [1796004900000, 6600],
+    [1796004960000, 1200]
+  ])
+})
+
+test('missing buckets never widen the rate divisor', () => {
+  const records = normalizeTopSQLResponse(
+    [
+      {
+        sql_digest: 'q',
+        plans: [
+          { timestamp_sec: [120, 240], rocksdb_block_read_count: [120, 120] }
+        ]
+      }
+    ],
+    'tikv:store'
+  )
+  for (const width of [
+    getTopSQLBucketSeconds(60, 3600),
+    getTopSQLBucketSeconds(180, 3600, 'deltalake')
+  ]) {
+    const chart = buildResponseChartData(records, 'rocksdb_block_read', width)
+    assert.deepEqual(Object.values(chart)[0], [
+      [120000, 2],
+      [240000, 2]
+    ])
+  }
+})
+
+test('Delta Lake buckets follow integer division and whole-minute boundaries', () => {
+  for (const [range, expected] of [
+    [9000, 60],
+    [9149, 60],
+    [9150, 120],
+    [18000, 120],
+    [18150, 180]
+  ]) {
+    assert.equal(getTopSQLBucketSeconds(17, range, 'deltalake'), expected)
+    assert.equal(getTopSQLBucketSeconds(17, range), 17)
+  }
 })

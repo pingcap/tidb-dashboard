@@ -67,7 +67,7 @@ topsql:
       logical_io_bytes: 累计逻辑 IO 字节数
       logical_read_bytes: 累计逻辑读字节数
       logical_write_bytes: 累计逻辑写字节数
-      rocksdb_block_read_count: 累计 Read IOPS
+      rocksdb_block_read_count: 累计读块数
       keyspace: 集群 ID
       sql: SQL 语句
       table: 表名
@@ -86,7 +86,7 @@ topsql:
       logical_io_bytes: 累计逻辑 IO 字节数
       logical_read_bytes: 累计逻辑读字节数
       logical_write_bytes: 累计逻辑写字节数
-      rocksdb_block_read_count: 累计 Read IOPS
+      rocksdb_block_read_count: 累计读块数
       plan: 执行计划
       exec_count_per_sec: Call/sec
       scan_records_per_sec: Scan Rows/sec

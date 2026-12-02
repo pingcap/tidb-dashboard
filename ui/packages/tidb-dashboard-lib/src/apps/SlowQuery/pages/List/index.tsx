@@ -50,6 +50,7 @@ import {
   SLOW_QUERY_SHOW_FULL_SQL
 } from '../../utils/helpers'
 import { SlowQueryContext } from '../../context'
+import { getSlowQueryDetailPath } from '../../utils/detail-url-state'
 import { useSlowQueryListUrlState } from '../../utils/list-url-state'
 import { derivedFields, slowQueryColumns } from '../../utils/tableColumns'
 import DownloadDBFileModal from './DownloadDBFileModal'
@@ -349,11 +350,7 @@ function List() {
       telemetry.clickTableRow()
       ctx?.event?.selectSlowQueryItem(rec)
       setRowIdx(idx)
-      openLink(
-        `/slow_query/detail?digest=${rec.digest}&connection_id=${rec.connection_id}&timestamp=${rec.timestamp}`,
-        ev,
-        navigate
-      )
+      openLink(getSlowQueryDetailPath(rec), ev, navigate)
     }
   )
 

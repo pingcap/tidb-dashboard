@@ -10,6 +10,7 @@ error:
         invalid_code: 授权码无效或已过期
         insufficient_priv: 该用户缺少足够的权限访问 {{distro.tidb}} Dashboard。
     slow_query:
+      legacy_link: 无法通过此链接确定唯一的慢查询记录。请返回慢查询列表，选择对应的记录。
       export_no_data: 没有可导出的慢查询日志
     statement:
       export_no_data: 没有可导出的语句

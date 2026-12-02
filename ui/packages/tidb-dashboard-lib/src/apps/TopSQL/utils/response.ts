@@ -81,11 +81,27 @@ export function getResponseMetricTotal(
   )
 }
 
+// ng-monitoring aggregates over the requested window. Clinic Cloud routes to
+// O11Y Delta Lake, which divides the range by 150 using integer seconds,
+// then rounds up to whole minutes with a one-minute minimum.
+export function getTopSQLBucketSeconds(
+  requestedWindowSeconds: number,
+  rangeSeconds: number,
+  policy?: 'deltalake'
+): number {
+  if (policy === 'deltalake') {
+    return Math.max(1, Math.ceil(Math.floor(rangeSeconds / 150) / 60)) * 60
+  }
+  return requestedWindowSeconds
+}
+
 // Only combine plans within one response record; never rank or merge records.
 export function buildResponseChartData(
   records: TopSQLSummaryItem[],
-  orderBy: TopSQLOrderBy
+  orderBy: TopSQLOrderBy,
+  readBucketSeconds = 1
 ) {
+  const bucketSeconds = orderBy === 'rocksdb_block_read' ? readBucketSeconds : 1
   const result: Record<string, Array<[number, number]>> = {}
   records.forEach((record) => {
     const values = new Map<number, number>()
@@ -98,7 +114,12 @@ export function buildResponseChartData(
         )
       })
     })
-    result[getTopSQLRecordKey(record)] = Array.from(values.entries())
+    result[getTopSQLRecordKey(record)] = Array.from(values.entries()).map(
+      ([timestamp, value]) => [
+        timestamp,
+        bucketSeconds === 1 ? value : value / bucketSeconds
+      ]
+    )
   })
   return result
 }

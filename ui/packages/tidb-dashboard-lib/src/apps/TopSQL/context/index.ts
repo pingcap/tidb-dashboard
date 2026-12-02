@@ -33,6 +33,8 @@ export interface TopsqlTikvNetworkIoCollectionUpdateResponse {
 }
 
 export interface ITopSQLDataSource {
+  readonly summaryBucketPolicy?: 'deltalake'
+
   topsqlConfigGet(options?: ReqConfig): AxiosPromise<TopsqlEditableConfig>
 
   topsqlConfigPost(

@@ -558,7 +558,9 @@ export function TopSQLList() {
                 disabled={isLoading || isInstancesLoading}
                 onDropdownVisibleChange={(open) => {
                   if (open) {
-                    if (!instances.length) fetchInstances(timeRange)
+                    if (!instances.length && !isInstancesLoading) {
+                      fetchInstances(timeRange)
+                    }
                     telemetry.openSelectInstance()
                   }
                 }}
@@ -1204,29 +1206,17 @@ const useInstances = (timeRange: TimeRange) => {
         setInstances(data)
         setHasFetched(true)
       }
-      if (ctx?.cfg.preserveResponseOrder) {
-        setLoading(true)
-        return latestRequest.current(request, applyResponse, () =>
-          setLoading(false)
-        )
-      }
-      const data = await request()
-      applyResponse(data)
-      return data
+      setLoading(true)
+      return latestRequest.current(request, applyResponse, () =>
+        setLoading(false)
+      )
     },
     [ctx]
   )
 
   useEffect(() => {
-    if (ctx?.cfg.preserveResponseOrder) {
-      fetchInstances(timeRange)
-    } else {
-      setLoading(true)
-      fetchInstances(timeRange).finally(() => {
-        setLoading(false)
-      })
-    }
-  }, [timeRange, fetchInstances, ctx?.cfg.preserveResponseOrder])
+    fetchInstances(timeRange)
+  }, [timeRange, fetchInstances])
 
   return {
     instances,

@@ -85,6 +85,9 @@ jobs:
       - name: Test Clinic OP slow query detail links
         run: pnpm --filter @pingcap/tidb-dashboard-for-clinic-op exec node --test tests/slow-query-detail-link.test.cjs
         working-directory: ui
+      - name: Test disabled telemetry
+        run: pnpm --filter @pingcap/tidb-dashboard-lib exec node --test tests/telemetry-disabled.test.cjs
+        working-directory: ui
       - name: Build UI
         run: |
           make ui

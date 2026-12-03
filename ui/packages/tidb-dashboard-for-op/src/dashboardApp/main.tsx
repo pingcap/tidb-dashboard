@@ -9,8 +9,6 @@ import './nprogress.less'
 import {
   routing,
   i18n,
-  // telemetry
-  telemetry,
   // store
   NgmState,
   // distro
@@ -80,24 +78,6 @@ async function webPageStart() {
     })
     removeSpinner()
     return
-  }
-
-  telemetry.init(
-    process.env.REACT_APP_MIXPANEL_HOST,
-    process.env.REACT_APP_MIXPANEL_TOKEN
-  )
-  if (info?.enable_telemetry) {
-    // mixpanel
-    // close mixpanel telemetry for tidb-dashboard op
-    // telemetry.enable(info.version?.internal_version!)
-    let preRoute = ''
-    window.addEventListener('single-spa:routing-event', () => {
-      const curRoute = routing.getPathInLocationHash()
-      if (curRoute !== preRoute) {
-        telemetry.trackRouteChange(curRoute)
-        preRoute = curRoute
-      }
-    })
   }
 
   if (!options.skipNgmCheck && info?.ngm_state === NgmState.NotStarted) {

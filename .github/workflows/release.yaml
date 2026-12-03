@@ -38,8 +38,6 @@ jobs:
             ${{ runner.os }}-go-
 
       - name: Build UI
-        env:
-          REACT_APP_MIXPANEL_TOKEN: ${{ secrets.REACT_APP_MIXPANEL_TOKEN }}
         run: |
           make ui
       - name: Pack UI assets for release

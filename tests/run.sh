@@ -20,6 +20,9 @@ source scripts/_inc/run_services.sh >/dev/null
 
 download_tools
 
+# Initialize the signed manifests before playground's background update check.
+"$TIUP_BIN_DIR/tiup" list playground >/dev/null
+
 trap stop_tidb EXIT
 start_tidb ${TIDB_VERSION:=latest}
 

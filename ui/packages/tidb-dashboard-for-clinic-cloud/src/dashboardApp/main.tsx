@@ -9,8 +9,6 @@ import './nprogress.less'
 import {
   routing,
   i18n,
-  // telemetry
-  telemetry,
   // store
   NgmState,
   // distro
@@ -108,26 +106,6 @@ async function webPageStart(appOptions: AppOptions) {
       return
     }
   }
-
-  telemetry.init(
-    process.env.REACT_APP_MIXPANEL_HOST,
-    process.env.REACT_APP_MIXPANEL_TOKEN
-  )
-  // if (info?.enable_telemetry) {
-  // }
-  // mixpanel
-  telemetry.enable(
-    `tidb-dashboard-for-clinic-cloud-${process.env.REACT_APP_VERSION}`
-  )
-
-  let preRoute = ''
-  window.addEventListener('single-spa:routing-event', () => {
-    const curRoute = routing.getPathInLocationHash()
-    if (curRoute !== preRoute) {
-      telemetry.trackRouteChange(curRoute)
-      preRoute = curRoute
-    }
-  })
 
   const registry = new AppRegistry(appOptions)
 

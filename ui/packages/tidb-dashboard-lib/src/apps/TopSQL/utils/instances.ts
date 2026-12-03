@@ -137,20 +137,16 @@ export function resolveTopSQLInstance(
   instances: TopsqlInstanceItem[],
   instanceName: string,
   instanceType: string,
-  storedInstance: TopsqlInstanceItem | null | undefined,
   options: TopSQLInstanceOptions = {}
 ) {
-  const candidates = instances.filter((item) =>
-    isTopSQLInstanceAllowed(item, options)
+  if (!instanceName) return null
+
+  const fromUrl = instances.find(
+    (item) =>
+      item.instance === instanceName &&
+      (!instanceType || item.instance_type === instanceType) &&
+      isTopSQLInstanceAllowed(item, options)
   )
-  const findInstance = (name?: string, type?: string) =>
-    name
-      ? candidates.find(
-          (item) =>
-            item.instance === name && (!type || item.instance_type === type)
-        )
-      : undefined
-  const fromUrl = findInstance(instanceName, instanceType)
   if (fromUrl) return fromUrl
   const requestedInstance = {
     instance: instanceName,
@@ -158,23 +154,10 @@ export function resolveTopSQLInstance(
   }
   if (
     !options.requireListedInstance &&
-    instanceName &&
     instanceType &&
     isTopSQLInstanceAllowed(requestedInstance, options)
   ) {
     return requestedInstance
   }
-  const fromStorage = findInstance(
-    storedInstance?.instance,
-    storedInstance?.instance_type
-  )
-  if (fromStorage) return fromStorage
-  if (
-    !options.requireListedInstance &&
-    storedInstance &&
-    isTopSQLInstanceAllowed(storedInstance, options)
-  ) {
-    return storedInstance
-  }
-  return candidates[0] || null
+  return null
 }

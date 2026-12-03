@@ -24,7 +24,6 @@ import {
   SettingOutlined
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { useSessionStorage } from 'react-use'
 import { useLatest, useMemoizedFn } from 'ahooks'
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
@@ -63,7 +62,6 @@ import {
 import {
   createLatestTopSQLInstanceRequest,
   createLatestTopSQLSummaryRequest,
-  isSameTopSQLInstance,
   isTopSQLInstanceAllowed,
   resolveTopSQLInstance,
   shouldManuallyFetchTopSQLOnRefresh
@@ -161,14 +159,12 @@ export function TopSQLList() {
   const ctx = useContext(TopSQLContext)
   const { t } = useTranslation()
   const canOpenSettings = ctx?.cfg.showSetting !== false
-  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
-    useTopSQLConfig()
   const [showSettings, setShowSettings] = useState(false)
-  const [storedInstance, setStoredInstance] =
-    useSessionStorage<TopsqlInstanceItem | null>('topsql.instance', null)
   const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>(
     DEFAULT_TOP_SQL_QUERY_PARAMS
   )
+  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
+    useTopSQLConfig()
   const { timeRange, setTimeRange } = useURLTimeRange()
   const limit = useMemo(
     () => normalizeLimit(queryParams.limit),
@@ -202,7 +198,6 @@ export function TopSQLList() {
         instances,
         queryParams.instance,
         queryParams.instance_type,
-        storedInstance,
         {
           allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
           requireListedInstance: ctx?.cfg.preserveResponseOrder
@@ -212,7 +207,6 @@ export function TopSQLList() {
       instances,
       queryParams.instance,
       queryParams.instance_type,
-      storedInstance,
       ctx?.cfg.allowedInstanceTypes,
       ctx?.cfg.preserveResponseOrder
     ]
@@ -357,7 +351,6 @@ export function TopSQLList() {
         nextInstances,
         queryParams.instance,
         queryParams.instance_type,
-        storedInstance,
         {
           allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
           requireListedInstance: ctx?.cfg.preserveResponseOrder
@@ -369,16 +362,11 @@ export function TopSQLList() {
           haveInstancesLoaded &&
           (ctx?.cfg.preserveResponseOrder || ctx?.cfg.allowedInstanceTypes)
         ) {
-          if (storedInstance) setStoredInstance(null)
           if (queryParams.instance || queryParams.instance_type) {
             setQueryParams({ instance: '', instance_type: '' })
           }
         }
         return null
-      }
-
-      if (!isSameTopSQLInstance(storedInstance, nextInstance)) {
-        setStoredInstance(nextInstance)
       }
 
       if (
@@ -447,6 +435,7 @@ export function TopSQLList() {
   }, [instances, haveInstancesLoaded, syncSelectedInstance])
 
   useEffect(() => {
+    if (!instance) return
     const nextParams: Partial<TopSQLQueryParams> = {}
 
     if (queryParams.limit !== limit) {
@@ -463,6 +452,7 @@ export function TopSQLList() {
       setQueryParams(nextParams)
     }
   }, [
+    instance,
     groupBy,
     limit,
     orderBy,
@@ -559,7 +549,6 @@ export function TopSQLList() {
                     }
                   }
 
-                  setStoredInstance(inst)
                   setQueryParams(nextParams)
                   if (inst) {
                     telemetry.finishSelectInstance(inst?.instance_type!)
@@ -567,9 +556,14 @@ export function TopSQLList() {
                 }}
                 instances={instances}
                 disabled={isLoading || isInstancesLoading}
-                onDropdownVisibleChange={(open) =>
-                  open && telemetry.openSelectInstance()
-                }
+                onDropdownVisibleChange={(open) => {
+                  if (open) {
+                    if (!instances.length && !isInstancesLoading) {
+                      fetchInstances(timeRange)
+                    }
+                    telemetry.openSelectInstance()
+                  }
+                }}
               />
               <LimitTimeRange
                 value={timeRange}
@@ -645,8 +639,9 @@ export function TopSQLList() {
 
               <AutoRefreshButton
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
-                disabled={isLoading}
+                disabled={!instance || isLoading}
                 onRefresh={async () => {
+                  if (!instance) return
                   const nextInstances = await fetchInstances(timeRange)
                   if (!isMountedRef.current || !nextInstances) return
                   const nextInstance = syncSelectedInstance(nextInstances)
@@ -761,6 +756,10 @@ export function TopSQLList() {
               ) : undefined
             }
           />
+        ) : !instance ? (
+          <Card noMarginBottom noMarginTop>
+            {t('topsql.select_instance_hint')}
+          </Card>
         ) : (
           <>
             <div
@@ -865,9 +864,7 @@ const useTopSQLData = (
       if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
         latestSummaryRequest.current.cancel()
         setIsLoading(false)
-        if (ctx?.cfg.preserveResponseOrder) {
-          setSummary({ data: [], readBucketSeconds: 1 })
-        }
+        setSummary({ data: [], readBucketSeconds: 1 })
         return
       }
 
@@ -1209,29 +1206,17 @@ const useInstances = (timeRange: TimeRange) => {
         setInstances(data)
         setHasFetched(true)
       }
-      if (ctx?.cfg.preserveResponseOrder) {
-        setLoading(true)
-        return latestRequest.current(request, applyResponse, () =>
-          setLoading(false)
-        )
-      }
-      const data = await request()
-      applyResponse(data)
-      return data
+      setLoading(true)
+      return latestRequest.current(request, applyResponse, () =>
+        setLoading(false)
+      )
     },
     [ctx]
   )
 
   useEffect(() => {
-    if (ctx?.cfg.preserveResponseOrder) {
-      fetchInstances(timeRange)
-    } else {
-      setLoading(true)
-      fetchInstances(timeRange).finally(() => {
-        setLoading(false)
-      })
-    }
-  }, [timeRange, fetchInstances, ctx?.cfg.preserveResponseOrder])
+    fetchInstances(timeRange)
+  }, [timeRange, fetchInstances])
 
   return {
     instances,

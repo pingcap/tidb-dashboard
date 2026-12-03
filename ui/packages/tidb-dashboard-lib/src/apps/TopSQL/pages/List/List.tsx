@@ -23,8 +23,12 @@ import {
   SettingOutlined
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
+<<<<<<< HEAD
 import { useMount, useSessionStorage } from 'react-use'
 import { useMemoizedFn } from 'ahooks'
+=======
+import { useLatest, useMemoizedFn } from 'ahooks'
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
 import {
@@ -55,6 +59,20 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
+<<<<<<< HEAD
+=======
+import {
+  getTopSQLBucketSeconds,
+  normalizeTopSQLResponse
+} from '../../utils/response'
+import {
+  createLatestTopSQLInstanceRequest,
+  createLatestTopSQLSummaryRequest,
+  isTopSQLInstanceAllowed,
+  resolveTopSQLInstance,
+  shouldManuallyFetchTopSQLOnRefresh
+} from '../../utils/instances'
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
 import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
 
 const { Option } = Select
@@ -112,13 +130,18 @@ export function TopSQLList() {
   const ctx = useContext(TopSQLContext)
   const { t } = useTranslation()
   const canOpenSettings = ctx?.cfg.showSetting !== false
-  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
-    useTopSQLConfig()
   const [showSettings, setShowSettings] = useState(false)
+<<<<<<< HEAD
   const [instance, setInstance] = useSessionStorage<TopsqlInstanceItem | null>(
     'topsql.instance',
     null
+=======
+  const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>(
+    DEFAULT_TOP_SQL_QUERY_PARAMS
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
   )
+  const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
+    useTopSQLConfig()
   const { timeRange, setTimeRange } = useURLTimeRange()
   const [limit, setLimit] = useState(5)
   const [groupBy, setGroupBy] = useState(AggLevel.Query)
@@ -144,6 +167,38 @@ export function TopSQLList() {
     isLoading: isInstancesLoading,
     fetchInstances
   } = useInstances(timeRange)
+<<<<<<< HEAD
+=======
+  const resolvedInstance = useMemo(
+    () =>
+      resolveTopSQLInstance(
+        instances,
+        queryParams.instance,
+        queryParams.instance_type,
+        {
+          allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
+          requireListedInstance: ctx?.cfg.preserveResponseOrder
+        }
+      ),
+    [
+      instances,
+      queryParams.instance,
+      queryParams.instance_type,
+      ctx?.cfg.allowedInstanceTypes,
+      ctx?.cfg.preserveResponseOrder
+    ]
+  )
+  const hasResolvedInstance = resolvedInstance !== null
+  const instanceName = resolvedInstance?.instance
+  const instanceType = resolvedInstance?.instance_type
+  const instance = useMemo<TopsqlInstanceItem | null>(
+    () =>
+      hasResolvedInstance
+        ? { instance: instanceName, instance_type: instanceType }
+        : null,
+    [hasResolvedInstance, instanceName, instanceType]
+  )
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
   const {
     data: tikvNetworkIoCollection,
     isLoading: isTikvNetworkIoCollectionLoading,
@@ -219,6 +274,46 @@ export function TopSQLList() {
     computeTimeWindowSize
   )
   const isLoading = isConfigLoading || isDataLoading
+<<<<<<< HEAD
+=======
+  const syncSelectedInstance = useMemoizedFn(
+    (nextInstances: TopsqlInstanceItem[]) => {
+      const nextInstance = resolveTopSQLInstance(
+        nextInstances,
+        queryParams.instance,
+        queryParams.instance_type,
+        {
+          allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
+          requireListedInstance: ctx?.cfg.preserveResponseOrder
+        }
+      )
+
+      if (!nextInstance) {
+        if (
+          haveInstancesLoaded &&
+          (ctx?.cfg.preserveResponseOrder || ctx?.cfg.allowedInstanceTypes)
+        ) {
+          if (queryParams.instance || queryParams.instance_type) {
+            setQueryParams({ instance: '', instance_type: '' })
+          }
+        }
+        return null
+      }
+
+      if (
+        queryParams.instance !== nextInstance.instance ||
+        queryParams.instance_type !== nextInstance.instance_type
+      ) {
+        setQueryParams({
+          instance: nextInstance.instance!,
+          instance_type: nextInstance.instance_type!
+        })
+      }
+
+      return nextInstance
+    }
+  )
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
 
   const handleBrushEnd: BrushEndListener = useCallback(
     (v: BrushEvent) => {
@@ -273,6 +368,41 @@ export function TopSQLList() {
     return infos.join(' | ')
   }, [ctx?.cfg.orgName, ctx?.cfg.clusterName])
 
+<<<<<<< HEAD
+=======
+  useEffect(() => {
+    syncSelectedInstance(instances)
+  }, [instances, haveInstancesLoaded, syncSelectedInstance])
+
+  useEffect(() => {
+    if (!instance) return
+    const nextParams: Partial<TopSQLQueryParams> = {}
+
+    if (queryParams.limit !== limit) {
+      nextParams.limit = limit
+    }
+    if (queryParams.group_by !== groupBy) {
+      nextParams.group_by = groupBy
+    }
+    if (queryParams.order_by !== orderBy) {
+      nextParams.order_by = orderBy
+    }
+
+    if (Object.keys(nextParams).length > 0) {
+      setQueryParams(nextParams)
+    }
+  }, [
+    instance,
+    groupBy,
+    limit,
+    orderBy,
+    queryParams.group_by,
+    queryParams.limit,
+    queryParams.order_by,
+    setQueryParams
+  ])
+
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
   const shouldCheckNetworkIoCollection =
     canOpenSettings &&
     instance?.instance_type === 'tikv' &&
@@ -343,7 +473,28 @@ export function TopSQLList() {
               <InstanceSelect
                 value={instance}
                 onChange={(inst) => {
+<<<<<<< HEAD
                   setInstance(inst)
+=======
+                  const nextParams: Partial<TopSQLQueryParams> = {
+                    instance: inst.instance!,
+                    instance_type: inst.instance_type!
+                  }
+
+                  if (inst.instance_type !== 'tikv') {
+                    nextParams.group_by = AggLevel.Query
+                    if (
+                      orderBy === OrderBy.LogicalIoBytes ||
+                      orderBy === OrderBy.LogicalReadBytes ||
+                      orderBy === OrderBy.LogicalWriteBytes ||
+                      orderBy === OrderBy.RocksdbBlockReadCount
+                    ) {
+                      nextParams.order_by = OrderBy.CpuTime
+                    }
+                  }
+
+                  setQueryParams(nextParams)
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
                   if (inst) {
                     telemetry.finishSelectInstance(inst?.instance_type!)
                   }
@@ -362,9 +513,14 @@ export function TopSQLList() {
                 }}
                 instances={instances}
                 disabled={isLoading || isInstancesLoading}
-                onDropdownVisibleChange={(open) =>
-                  open && telemetry.openSelectInstance()
-                }
+                onDropdownVisibleChange={(open) => {
+                  if (open) {
+                    if (!instances.length && !isInstancesLoading) {
+                      fetchInstances(timeRange)
+                    }
+                    telemetry.openSelectInstance()
+                  }
+                }}
               />
               <LimitTimeRange
                 value={timeRange}
@@ -482,10 +638,27 @@ export function TopSQLList() {
 
               <AutoRefreshButton
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
-                disabled={isLoading}
+                disabled={!instance || isLoading}
                 onRefresh={async () => {
+<<<<<<< HEAD
                   await fetchInstancesAndSelectInstance()
                   updateTopSQLData(instance, timeRange, limit)
+=======
+                  if (!instance) return
+                  const nextInstances = await fetchInstances(timeRange)
+                  if (!isMountedRef.current || !nextInstances) return
+                  const nextInstance = syncSelectedInstance(nextInstances)
+                  if (
+                    isMountedRef.current &&
+                    shouldManuallyFetchTopSQLOnRefresh(
+                      summaryQuery,
+                      latestSummaryQuery.current,
+                      nextInstance
+                    )
+                  ) {
+                    updateTopSQLData(nextInstance, timeRange, limit)
+                  }
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
                 }}
               />
               {isLoading && (
@@ -587,6 +760,10 @@ export function TopSQLList() {
               ) : undefined
             }
           />
+        ) : !instance ? (
+          <Card noMarginBottom noMarginTop>
+            {t('topsql.select_instance_hint')}
+          </Card>
         ) : (
           <>
             <div
@@ -668,7 +845,17 @@ const useTopSQLData = (
       _timeRange: TimeRange,
       _limit: number | 5
     ) => {
+<<<<<<< HEAD
       if (!_instance) {
+=======
+      if (latestSummaryRequest.current.isDisposed()) {
+        return
+      }
+      if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
+        latestSummaryRequest.current.cancel()
+        setIsLoading(false)
+        setSummary({ data: [], readBucketSeconds: 1 })
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
         return
       }
 
@@ -944,17 +1131,34 @@ const useInstances = (timeRange: TimeRange) => {
         'instance'
       ])
 
+<<<<<<< HEAD
       setInstances(data)
       return data
+=======
+        return data
+      }
+      const applyResponse = (data: TopsqlInstanceItem[]) => {
+        setInstances(data)
+        setHasFetched(true)
+      }
+      setLoading(true)
+      return latestRequest.current(request, applyResponse, () =>
+        setLoading(false)
+      )
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
     },
     [ctx]
   )
 
   useEffect(() => {
+<<<<<<< HEAD
     setLoading(true)
     fetchInstances(timeRange).finally(() => {
       setLoading(false)
     })
+=======
+    fetchInstances(timeRange)
+>>>>>>> 0fb2e1eec (fix(topsql): wait for instance selection before fetching summaries (#2018))
   }, [timeRange, fetchInstances])
 
   return {

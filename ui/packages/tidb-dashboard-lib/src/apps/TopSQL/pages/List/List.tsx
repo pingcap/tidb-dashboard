@@ -24,13 +24,8 @@ import {
   SettingOutlined
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-<<<<<<< HEAD
-import { useMount, useSessionStorage } from 'react-use'
-import { useMemoizedFn } from 'ahooks'
-=======
 import { useSessionStorage } from 'react-use'
 import { useLatest, useMemoizedFn } from 'ahooks'
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
 import {
@@ -61,18 +56,11 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
-<<<<<<< HEAD
-=======
-import { normalizeTopSQLResponse } from '../../utils/response'
 import {
   createLatestTopSQLInstanceRequest,
   createLatestTopSQLSummaryRequest,
-  isSameTopSQLInstance,
-  isTopSQLInstanceAllowed,
-  resolveTopSQLInstance,
   shouldManuallyFetchTopSQLOnRefresh
 } from '../../utils/instances'
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
 import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
 
 const { Option } = Select
@@ -121,44 +109,6 @@ const toTimeRangeValue: typeof _toTimeRangeValue = (v) => {
   return _toTimeRangeValue(v, v?.type === 'recent' ? RECENT_RANGE_OFFSET : 0)
 }
 
-<<<<<<< HEAD
-=======
-type TopSQLQueryParams = {
-  instance: string
-  instance_type: string
-  limit: number
-  group_by: AggLevel
-  order_by: OrderBy
-}
-
-const DEFAULT_TOP_SQL_QUERY_PARAMS: TopSQLQueryParams = {
-  instance: '',
-  instance_type: '',
-  limit: LIMITS[0],
-  group_by: AggLevel.Query,
-  order_by: OrderBy.CpuTime
-}
-
-const normalizeLimit = (value: number) => {
-  return LIMITS.includes(value) ? value : LIMITS[0]
-}
-
-const normalizeGroupBy = (value: string) => {
-  return GROUP.includes(value as AggLevel)
-    ? (value as AggLevel)
-    : AggLevel.Query
-}
-
-const normalizeOrderBy = (value: string) => {
-  if (value === 'block_read') {
-    return OrderBy.RocksdbBlockReadCount
-  }
-  return Object.values(OrderBy).includes(value as OrderBy)
-    ? (value as OrderBy)
-    : OrderBy.CpuTime
-}
-
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
 const isDetailedIoOrderBy = (orderBy: OrderBy) =>
   orderBy === OrderBy.LogicalReadBytes ||
   orderBy === OrderBy.LogicalWriteBytes ||
@@ -171,21 +121,9 @@ export function TopSQLList() {
   const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
     useTopSQLConfig()
   const [showSettings, setShowSettings] = useState(false)
-<<<<<<< HEAD
   const [instance, setInstance] = useSessionStorage<TopsqlInstanceItem | null>(
     'topsql.instance',
     null
-=======
-  const [storedInstance, setStoredInstance] =
-    useSessionStorage<TopsqlInstanceItem | null>('topsql.instance', null)
-  const { queryParams, setQueryParams } = useQueryParams<TopSQLQueryParams>(
-    DEFAULT_TOP_SQL_QUERY_PARAMS
-  )
-  const { timeRange, setTimeRange } = useURLTimeRange()
-  const limit = useMemo(
-    () => normalizeLimit(queryParams.limit),
-    [queryParams.limit]
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
   )
   const { timeRange, setTimeRange } = useURLTimeRange()
   const [limit, setLimit] = useState(5)
@@ -212,40 +150,6 @@ export function TopSQLList() {
     isLoading: isInstancesLoading,
     fetchInstances
   } = useInstances(timeRange)
-<<<<<<< HEAD
-=======
-  const resolvedInstance = useMemo(
-    () =>
-      resolveTopSQLInstance(
-        instances,
-        queryParams.instance,
-        queryParams.instance_type,
-        storedInstance,
-        {
-          allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
-          requireListedInstance: ctx?.cfg.preserveResponseOrder
-        }
-      ),
-    [
-      instances,
-      queryParams.instance,
-      queryParams.instance_type,
-      storedInstance,
-      ctx?.cfg.allowedInstanceTypes,
-      ctx?.cfg.preserveResponseOrder
-    ]
-  )
-  const hasResolvedInstance = resolvedInstance !== null
-  const instanceName = resolvedInstance?.instance
-  const instanceType = resolvedInstance?.instance_type
-  const instance = useMemo<TopsqlInstanceItem | null>(
-    () =>
-      hasResolvedInstance
-        ? { instance: instanceName, instance_type: instanceType }
-        : null,
-    [hasResolvedInstance, instanceName, instanceType]
-  )
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
   const {
     data: tikvNetworkIoCollection,
     isLoading: isTikvNetworkIoCollectionLoading,
@@ -320,58 +224,7 @@ export function TopSQLList() {
     orderBy,
     computeTimeWindowSize
   )
-  const summaryQuery = useMemo(
-    () => ({ instance, timeRange, limit, groupBy, orderBy }),
-    [instance, timeRange, limit, groupBy, orderBy]
-  )
-  const latestSummaryQuery = useLatest(summaryQuery)
   const isLoading = isConfigLoading || isDataLoading
-<<<<<<< HEAD
-=======
-  const syncSelectedInstance = useMemoizedFn(
-    (nextInstances: TopsqlInstanceItem[]) => {
-      const nextInstance = resolveTopSQLInstance(
-        nextInstances,
-        queryParams.instance,
-        queryParams.instance_type,
-        storedInstance,
-        {
-          allowedInstanceTypes: ctx?.cfg.allowedInstanceTypes,
-          requireListedInstance: ctx?.cfg.preserveResponseOrder
-        }
-      )
-
-      if (!nextInstance) {
-        if (
-          haveInstancesLoaded &&
-          (ctx?.cfg.preserveResponseOrder || ctx?.cfg.allowedInstanceTypes)
-        ) {
-          if (storedInstance) setStoredInstance(null)
-          if (queryParams.instance || queryParams.instance_type) {
-            setQueryParams({ instance: '', instance_type: '' })
-          }
-        }
-        return null
-      }
-
-      if (!isSameTopSQLInstance(storedInstance, nextInstance)) {
-        setStoredInstance(nextInstance)
-      }
-
-      if (
-        queryParams.instance !== nextInstance.instance ||
-        queryParams.instance_type !== nextInstance.instance_type
-      ) {
-        setQueryParams({
-          instance: nextInstance.instance!,
-          instance_type: nextInstance.instance_type!
-        })
-      }
-
-      return nextInstance
-    }
-  )
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
 
   const handleBrushEnd: BrushEndListener = useCallback(
     (v: BrushEvent) => {
@@ -398,29 +251,17 @@ export function TopSQLList() {
     [setTimeRange]
   )
 
-  const fetchInstancesAndSelectInstance = useMemoizedFn(async () => {
-    const [firstInstance] = await fetchInstances(timeRange)
+  useEffect(() => {
+    if (!instance && instances.length) setInstance(instances[0])
+  }, [instance, instances, setInstance])
 
-    // Select the first instance if there not instance selected
-    if (!!instance) {
-      return
-    }
-    setInstance(firstInstance)
-  })
-
-  useMount(() => {
-    fetchInstancesAndSelectInstance()
-  })
+  const query = useMemo(
+    () => ({ instance, timeRange, limit, groupBy, orderBy }),
+    [instance, timeRange, limit, groupBy, orderBy]
+  )
+  const latestQuery = useLatest(query)
 
   const chartRef = useRef<any>(null)
-  const isMountedRef = useRef(true)
-
-  useEffect(() => {
-    isMountedRef.current = true
-    return () => {
-      isMountedRef.current = false
-    }
-  }, [])
 
   // only for clinic
   const clusterInfo = useMemo(() => {
@@ -645,24 +486,17 @@ export function TopSQLList() {
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
                 disabled={isLoading}
                 onRefresh={async () => {
-<<<<<<< HEAD
-                  await fetchInstancesAndSelectInstance()
-                  updateTopSQLData(instance, timeRange, limit)
-=======
-                  const nextInstances = await fetchInstances(timeRange)
-                  if (!isMountedRef.current || !nextInstances) return
-                  const nextInstance = syncSelectedInstance(nextInstances)
+                  const catalog = await fetchInstances(timeRange)
                   if (
-                    isMountedRef.current &&
+                    catalog &&
                     shouldManuallyFetchTopSQLOnRefresh(
-                      summaryQuery,
-                      latestSummaryQuery.current,
-                      nextInstance
+                      query,
+                      latestQuery.current,
+                      instance
                     )
                   ) {
-                    updateTopSQLData(nextInstance, timeRange, limit)
+                    updateTopSQLData(instance, timeRange, limit)
                   }
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
                 }}
               />
               {isLoading && (
@@ -838,10 +672,7 @@ const useTopSQLData = (
   const ctx = useContext(TopSQLContext)
 
   const [topSQLData, setTopSQLData] = useState<any[]>([])
-<<<<<<< HEAD
-=======
   const latestSummaryRequest = useRef(createLatestTopSQLSummaryRequest())
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
   const [isLoading, setIsLoading] = useState(false)
 
   useEffect(() => {
@@ -858,90 +689,17 @@ const useTopSQLData = (
       _timeRange: TimeRange,
       _limit: number | 5
     ) => {
-<<<<<<< HEAD
+      if (latestSummaryRequest.current.isDisposed()) return
       if (!_instance) {
-        return
-      }
-
-      let dataResp: TopsqlSummaryResponse
-=======
-      if (latestSummaryRequest.current.isDisposed()) {
-        return
-      }
-      if (!_instance || !isTopSQLInstanceAllowed(_instance, ctx?.cfg || {})) {
         latestSummaryRequest.current.cancel()
         setIsLoading(false)
-        if (ctx?.cfg.preserveResponseOrder) {
-          setTopSQLData([])
-        }
         return
       }
 
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
       const ts = toTimeRangeValue(_timeRange)
       const timeWindowSize = computeTimeWindowSize(ts)
+
       const [start, end] = ts
-<<<<<<< HEAD
-      try {
-        setIsLoading(true)
-        const resp = await ctx!.ds.topsqlSummaryGet(
-          String(end),
-          ctx?.cfg.showGroupBy === true
-            ? _instance.instance_type === 'tidb'
-              ? AggLevel.Query
-              : groupBy
-            : undefined,
-          _instance.instance,
-          _instance.instance_type,
-          ctx?.cfg.showOrderBy === true ? orderBy : undefined,
-          String(start),
-          String(limit),
-          `${timeWindowSize}s`,
-          ctx?.cfg.dataSource
-        )
-        dataResp = resp.data
-      } finally {
-        setIsLoading(false)
-      }
-
-      if (groupBy === AggLevel.Query || instance?.instance_type === 'tidb') {
-        // Sort data by digest
-        let data: TopsqlSummaryItem[] = dataResp.data ?? []
-        // If this digest occurs continuously on the timeline, we can easily see the sequential overhead
-        data.sort((a, b) => a.sql_digest?.localeCompare(b.sql_digest!) || 0)
-
-        data.forEach((d) => {
-          d.sql_text = formatSql(d.sql_text)
-          d.plans?.forEach((item) => {
-            // Filter data based on orderBy dimension
-            let filterFn: (index: number) => boolean
-            switch (orderBy) {
-              case OrderBy.NetworkBytes:
-                filterFn = (index: number) => !!item.network_bytes?.[index]
-                break
-              case OrderBy.LogicalIoBytes:
-                filterFn = (index: number) => !!item.logical_io_bytes?.[index]
-                break
-              case OrderBy.LogicalReadBytes:
-                filterFn = (index: number) => !!item.logical_read_bytes?.[index]
-                break
-              case OrderBy.LogicalWriteBytes:
-                filterFn = (index: number) =>
-                  !!item.logical_write_bytes?.[index]
-                break
-              case OrderBy.RocksdbBlockReadCount:
-                filterFn = (index: number) =>
-                  !!item.rocksdb_block_read_count?.[index]
-                break
-              case OrderBy.CpuTime:
-              default:
-                filterFn = (index: number) => !!item.cpu_time_ms?.[index]
-                break
-            }
-            item.timestamp_sec = item.timestamp_sec?.filter((_, index) =>
-              filterFn(index)
-=======
-
       await latestSummaryRequest.current.run<TopsqlSummaryResponse>(
         (onCancel) => {
           const source = axios.CancelToken.source()
@@ -949,50 +707,27 @@ const useTopSQLData = (
           return ctx!.ds
             .topsqlSummaryGet(
               String(end),
-              ctx?.cfg.preserveResponseOrder
-                ? AggLevel.Query
-                : ctx?.cfg.showGroupBy === true
+              ctx?.cfg.showGroupBy === true
                 ? _instance.instance_type === 'tidb'
                   ? AggLevel.Query
                   : groupBy
                 : undefined,
               _instance.instance,
               _instance.instance_type,
-              ctx?.cfg.showOrderBy === true || ctx?.cfg.preserveResponseOrder
-                ? orderBy
-                : undefined,
+              ctx?.cfg.showOrderBy === true ? orderBy : undefined,
               String(start),
               String(_limit),
               `${timeWindowSize}s`,
               ctx?.cfg.dataSource,
               { cancelToken: source.token }
->>>>>>> 8d2d2f8f6 (fix(topsql): prevent duplicate summary requests and cancel stale queries (#2011))
             )
             .then((resp) => resp.data)
         },
         {
           isCancel: axios.isCancel,
-          onStart: () => {
-            if (ctx?.cfg.preserveResponseOrder) setTopSQLData([])
-            setIsLoading(true)
-          },
-          onSettled: () => {
-            setIsLoading(false)
-          },
+          onStart: () => setIsLoading(true),
+          onSettled: () => setIsLoading(false),
           onResponse: (dataResp) => {
-            if (ctx?.cfg.preserveResponseOrder) {
-              setTopSQLData(
-                normalizeTopSQLResponse(
-                  dataResp.data || [],
-                  `${_instance.instance_type}:${_instance.instance}`
-                ).map((record) => ({
-                  ...record,
-                  sql_text: formatSql(record.sql_text || '')
-                }))
-              )
-              return
-            }
-
             if (
               groupBy === AggLevel.Query ||
               _instance.instance_type === 'tidb'
@@ -1230,42 +965,52 @@ const useInstances = (timeRange: TimeRange) => {
   const [instances, setInstances] = useState<TopsqlInstanceItem[]>([])
   const [isLoading, setLoading] = useState(false)
 
+  const latestCatalog = useRef(createLatestTopSQLInstanceRequest())
   const fetchInstances = useCallback(
     async (_timeRange: TimeRange | null) => {
       if (!_timeRange) {
         return []
       }
 
-      const [start, end] = toTimeRangeValue(_timeRange)
-      const resp = await ctx!.ds.topsqlInstancesGet(
-        String(end),
-        String(start),
-        ctx?.cfg.dataSource
-      )
-      // Deduplicate by instance and instance_type combination
-      const instanceMap = new Map<string, TopsqlInstanceItem>()
-      ;(resp.data.data || []).forEach((item) => {
-        const key = `${item.instance}_${item.instance_type}`
-        if (item.instance && item.instance_type && !instanceMap.has(key)) {
-          instanceMap.set(key, item)
-        }
-      })
-      const data = sortBy(Array.from(instanceMap.values()), [
-        'instance_type',
-        'instance'
-      ])
+      setLoading(true)
+      return latestCatalog
+        .current(
+          async () => {
+            const [start, end] = toTimeRangeValue(_timeRange)
+            const resp = await ctx!.ds.topsqlInstancesGet(
+              String(end),
+              String(start),
+              ctx?.cfg.dataSource
+            )
+            // Deduplicate by instance and instance_type combination
+            const instanceMap = new Map<string, TopsqlInstanceItem>()
+            ;(resp.data.data || []).forEach((item) => {
+              const key = `${item.instance}_${item.instance_type}`
+              if (
+                item.instance &&
+                item.instance_type &&
+                !instanceMap.has(key)
+              ) {
+                instanceMap.set(key, item)
+              }
+            })
+            const data = sortBy(Array.from(instanceMap.values()), [
+              'instance_type',
+              'instance'
+            ])
 
-      setInstances(data)
-      return data
+            return data
+          },
+          setInstances,
+          () => setLoading(false)
+        )
+        .catch(() => null) // The API interceptor reports catalog errors; leave the picker retryable.
     },
     [ctx]
   )
 
   useEffect(() => {
-    setLoading(true)
-    fetchInstances(timeRange).finally(() => {
-      setLoading(false)
-    })
+    fetchInstances(timeRange)
   }, [timeRange, fetchInstances])
 
   return {

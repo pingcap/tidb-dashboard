@@ -76,9 +76,6 @@ const getAxisTickFormatter = (orderBy: OrderBy) => {
 
 export const ListChart = forwardRef<Chart, ListChartProps>(
   (
-<<<<<<< HEAD
-    { onBrushEnd, data, groupBy, orderBy, timeWindowSize, timeRangeTimestamp },
-=======
     {
       onBrushEnd,
       data,
@@ -86,10 +83,8 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       orderBy,
       timeWindowSize,
       readBucketSeconds,
-      timeRangeTimestamp,
-      showKeyspace
+      timeRangeTimestamp
     },
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
     ref
   ) => {
     const { t } = useTranslation()
@@ -105,13 +100,8 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
     const { chartData } = useChartData(
       bundle.data,
       bundle.groupBy,
-<<<<<<< HEAD
-      bundle.orderBy
-=======
       bundle.orderBy,
-      preserveResponseOrder,
       bundle.readBucketSeconds
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
     )
     const { digestMap } = useDigestMap(bundle.data, bundle.groupBy)
 
@@ -226,32 +216,19 @@ function useDigestMap(seriesDataO: any[] = [], groupBy: string) {
   return { digestMap }
 }
 
-<<<<<<< HEAD
-function useChartData(seriesDataO: any[], groupBy: string, orderBy: OrderBy) {
-  let chartData: Record<string, Array<[number, number]>> = {}
-  chartData = useMemo(() => {
-=======
 function useChartData(
   seriesDataO: any[],
   groupBy: string,
   orderBy: OrderBy,
-  preserveResponseOrder: boolean,
   readBucketSeconds: number
 ) {
   let chartData: Record<string, Array<[number, number]>> = {}
   chartData = useMemo(() => {
-    if (preserveResponseOrder)
-      return buildResponseChartData(
-        seriesDataO || [],
-        orderBy,
-        readBucketSeconds
-      )
     if (!seriesDataO) {
       return {}
     }
     const bucketSeconds =
       orderBy === OrderBy.RocksdbBlockReadCount ? readBucketSeconds : 1
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
     if (isQueryAggLevel(groupBy)) {
       let seriesData = seriesDataO as TopsqlSummaryItem[]
       // Group by SQL digest + timestamp and sum their values
@@ -369,11 +346,7 @@ function useChartData(
       })
       return datumBy
     }
-<<<<<<< HEAD
-  }, [seriesDataO, groupBy, orderBy])
-=======
-  }, [seriesDataO, groupBy, orderBy, preserveResponseOrder, readBucketSeconds])
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
+  }, [seriesDataO, groupBy, orderBy, readBucketSeconds])
 
   return {
     chartData

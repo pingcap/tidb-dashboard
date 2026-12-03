@@ -67,12 +67,7 @@ topsql:
       logical_io_bytes: Total Logical IO Bytes
       logical_read_bytes: Total Logical Read Bytes
       logical_write_bytes: Total Logical Write Bytes
-<<<<<<< HEAD
-      rocksdb_block_read_count: Total Read IOPS
-=======
       rocksdb_block_read_count: Total Block Reads
-      keyspace: Cluster ID
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
       sql: SQL Statement
       table: Table Name
       db: Database Name

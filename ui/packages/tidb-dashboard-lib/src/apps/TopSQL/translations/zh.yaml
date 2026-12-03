@@ -67,12 +67,7 @@ topsql:
       logical_io_bytes: 累计逻辑 IO 字节数
       logical_read_bytes: 累计逻辑读字节数
       logical_write_bytes: 累计逻辑写字节数
-<<<<<<< HEAD
-      rocksdb_block_read_count: 累计 Read IOPS
-=======
       rocksdb_block_read_count: 累计读块数
-      keyspace: 集群 ID
->>>>>>> 3bacacda4 (fix(topsql): convert Read IOPS chart values to per-second rate and clarify table label (#2013))
       sql: SQL 语句
       table: 表名
       db: 数据库名

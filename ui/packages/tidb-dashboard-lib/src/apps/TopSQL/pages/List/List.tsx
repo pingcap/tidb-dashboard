@@ -55,6 +55,7 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
+import { getTopSQLBucketSeconds } from '../../utils/response'
 import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
 
 const { Option } = Select
@@ -208,6 +209,7 @@ export function TopSQLList() {
 
   const {
     topSQLData,
+    readBucketSeconds,
     isLoading: isDataLoading,
     updateTopSQLData
   } = useTopSQLData(
@@ -599,6 +601,7 @@ export function TopSQLList() {
                 groupBy={groupBy}
                 orderBy={orderBy}
                 timeRangeTimestamp={toTimeRangeValue(timeRange)}
+                readBucketSeconds={readBucketSeconds}
                 timeWindowSize={timeWindowSize}
                 ref={chartRef}
               />
@@ -660,7 +663,10 @@ const useTopSQLData = (
 ) => {
   const ctx = useContext(TopSQLContext)
 
-  const [topSQLData, setTopSQLData] = useState<any[]>([])
+  const [summary, setSummary] = useState({
+    data: [] as any[],
+    readBucketSeconds: 1
+  })
   const [isLoading, setIsLoading] = useState(false)
   const updateTopSQLData = useMemoizedFn(
     async (
@@ -699,6 +705,11 @@ const useTopSQLData = (
         setIsLoading(false)
       }
 
+      const readBucketSeconds = getTopSQLBucketSeconds(
+        timeWindowSize,
+        end - start,
+        ctx?.ds.summaryBucketPolicy
+      )
       if (groupBy === AggLevel.Query || instance?.instance_type === 'tidb') {
         // Sort data by digest
         let data: TopsqlSummaryItem[] = dataResp.data ?? []
@@ -772,7 +783,7 @@ const useTopSQLData = (
             item.timestamp_sec = item.timestamp_sec?.map((t) => t * 1000)
           })
         })
-        setTopSQLData(data)
+        setSummary({ data, readBucketSeconds })
       }
 
       if (
@@ -849,7 +860,7 @@ const useTopSQLData = (
 
           d.timestamp_sec = d.timestamp_sec?.map((t) => t * 1000)
         })
-        setTopSQLData(data)
+        setSummary({ data, readBucketSeconds })
       }
     }
   )
@@ -858,7 +869,12 @@ const useTopSQLData = (
     updateTopSQLData(instance, timeRange, limit)
   }, [instance, timeRange, limit, groupBy, orderBy, updateTopSQLData])
 
-  return { topSQLData, isLoading, updateTopSQLData }
+  return {
+    topSQLData: summary.data,
+    readBucketSeconds: summary.readBucketSeconds,
+    isLoading,
+    updateTopSQLData
+  }
 }
 
 const useTopSQLConfig = () => {

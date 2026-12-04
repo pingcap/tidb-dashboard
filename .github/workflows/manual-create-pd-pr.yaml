@@ -22,15 +22,15 @@ jobs:
     name: Create PD PR - ${{ matrix.branch }}
     steps:
       - name: Check out PD code base
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: tikv/pd
           ref: ${{ matrix.branch }}
-      - uses: actions/setup-go@v3
+      - uses: actions/setup-go@be3c94b385c4f180051c996d336f57a34c397495 # v3.6.1
         with:
           go-version: '1.27.3'
       - name: Load go module cache
-        uses: actions/cache@v3
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3.5.0
         with:
           path: |
             ~/.cache/go-build
@@ -60,7 +60,7 @@ jobs:
         run: echo "::set-output name=id::$(date +%s)"
       - name: Create PR based on PD code base
         id: cpr
-        uses: peter-evans/create-pull-request@v3
+        uses: peter-evans/create-pull-request@18f7dc018cc2cd597073088f7c7591b9d1c02672 # v3.14.0
         if: steps.git_commit.outputs.committed == 1
         with:
           push-to-fork: baurine/pd

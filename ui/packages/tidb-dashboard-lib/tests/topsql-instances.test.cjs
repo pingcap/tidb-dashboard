@@ -51,6 +51,15 @@ test('explicit links respect instance type restrictions and catalog membership',
   assert.deepEqual(resolveTopSQLInstance([], tidb.instance, 'tidb'), tidb)
 })
 
+test('the "*" all-instances pseudo instance is kept only while it is listed', () => {
+  const allTidb = { instance_type: 'tidb', instance: '*' }
+  assert.equal(resolveTopSQLInstance([allTidb, tidb], '*', 'tidb'), allTidb)
+  // An unlisted "*" means aggregation is off, so it must not be kept like a
+  // removed real instance is.
+  assert.equal(resolveTopSQLInstance([tidb], '*', 'tidb'), null)
+  assert.equal(resolveTopSQLInstance([], '*', 'tidb'), null)
+})
+
 function deferred() {
   let resolve
   let reject

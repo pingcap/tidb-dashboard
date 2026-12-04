@@ -15,6 +15,7 @@ export interface InstanceSelectProps {
   value: TopsqlInstanceItem | null
   onChange: (instance: TopsqlInstanceItem) => void
   instances: TopsqlInstanceItem[]
+  loading?: boolean
   disabled?: boolean
   onDropdownVisibleChange?: (visible: boolean) => void
 }
@@ -37,6 +38,7 @@ export function InstanceSelect({
   value,
   onChange,
   instances,
+  loading = false,
   disabled = false,
   ...otherProps
 }: InstanceSelectProps) {
@@ -62,6 +64,8 @@ export function InstanceSelect({
   return (
     <Select
       style={{ minWidth: 200 }}
+      loading={loading}
+      notFoundContent={loading ? t('topsql.loading_instances') : undefined}
       placeholder={t('topsql.select_instance')}
       value={value ? combineSelectValue(value) : undefined}
       onChange={(value) => {

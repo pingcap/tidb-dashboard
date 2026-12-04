@@ -554,8 +554,9 @@ export function TopSQLList() {
                     telemetry.finishSelectInstance(inst?.instance_type!)
                   }
                 }}
-                instances={instances}
-                disabled={isLoading || isInstancesLoading}
+                instances={isInstancesLoading ? [] : instances}
+                loading={isInstancesLoading}
+                disabled={!!instance && (isLoading || isInstancesLoading)}
                 onDropdownVisibleChange={(open) => {
                   if (open) {
                     if (!instances.length && !isInstancesLoading) {
@@ -1169,7 +1170,7 @@ const useInstances = (timeRange: TimeRange) => {
   const ctx = useContext(TopSQLContext)
 
   const [instances, setInstances] = useState<TopsqlInstanceItem[]>([])
-  const [isLoading, setLoading] = useState(false)
+  const [isLoading, setLoading] = useState(true)
   const [hasFetched, setHasFetched] = useState(false)
   const latestRequest = useRef(createLatestTopSQLInstanceRequest())
 

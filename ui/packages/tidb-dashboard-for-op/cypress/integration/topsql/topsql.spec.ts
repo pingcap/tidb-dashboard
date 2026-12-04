@@ -91,6 +91,10 @@ skipOn(Cypress.env('TIDB_VERSION') !== 'latest', () => {
       cy.intercept(`${Cypress.env('apiBasePath')}/topsql/summary?*`).as(
         'entrySummary'
       )
+      cy.intercept(`${Cypress.env('apiBasePath')}/topsql/instances?*`, {
+        delay: 2000,
+        fixture: 'topsql_instance:end=1641934800&start=1641916800.json'
+      }).as('pendingInstances')
       cy.visit(this.uri.topsql, {
         onBeforeLoad(win) {
           win.sessionStorage.setItem(
@@ -102,8 +106,14 @@ skipOn(Cypress.env('TIDB_VERSION') !== 'latest', () => {
           )
         }
       })
-      cy.wait('@getTopsqlInstances')
-      cy.getByTestId('instance-selector').click()
+      cy.getByTestId('instance-selector')
+        .should('not.have.class', 'ant-select-open')
+        .click()
+      cy.contains('.ant-select-dropdown', 'Loading instances').should(
+        'be.visible'
+      )
+      cy.get('.ant-select-item-option:visible').should('have.length', 0)
+      cy.wait('@pendingInstances')
       cy.contains('.ant-select-item-option', '127.0.0.1:20160').should(
         'be.visible'
       )

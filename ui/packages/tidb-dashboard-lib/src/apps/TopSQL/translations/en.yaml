@@ -1,5 +1,6 @@
 topsql:
   select_instance: Select instance
+  loading_instances: Loading instances…
   select_instance_hint: Select an instance to view Top SQL.
   nav_title: Top SQL
   alert_header:

@@ -29,25 +29,25 @@ jobs:
             tidb_version: v5.0.0
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ github.event.inputs.ref }}
       # https://pnpm.io/continuous-integration#github-actions
       - name: Setup PNPM
-        uses: pnpm/action-setup@v2
+        uses: pnpm/action-setup@eae0cfeb286e66ffb5155f1a79b90583a127a68b # v2.4.1
         with:
           version: 8
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "18"
           cache: "pnpm"
           cache-dependency-path: "ui/pnpm-lock.yaml"
-      - uses: actions/setup-go@v3
+      - uses: actions/setup-go@be3c94b385c4f180051c996d336f57a34c397495 # v3.6.1
         with:
           go-version: "1.18"
       - name: Load go module cache
-        uses: actions/cache@v3
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3.5.0
         with:
           path: |
             ~/.cache/go-build
@@ -56,7 +56,7 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-go-
       - name: Load TiUP cache
-        uses: actions/cache@v3
+        uses: actions/cache@6f8efc29b200d32929f49075959781ed54ec270c # v3.5.0
         with:
           path: ~/.tiup/components
           key: ${{ runner.os }}-tiup
@@ -109,12 +109,12 @@ jobs:
           E2E_SPEC: cypress/integration/${{ github.event.inputs.spec }}
       - name: Archive Test Video
         if: always()
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@82c141cc518b40d92cc801eee768e7aafc9c2fa2 # v2.3.1
         with:
           name: e2e-video-${{ matrix.feature_version }}
           path: ${{ github.workspace }}/ui/packages/tidb-dashboard-for-op/cypress/videos/**/*
       - name: Upload snapshots artifact
-        uses: actions/upload-artifact@v2
+        uses: actions/upload-artifact@82c141cc518b40d92cc801eee768e7aafc9c2fa2 # v2.3.1
         if: always()
         with:
           name: e2e-snapshots-${{ matrix.feature_version }}

@@ -196,7 +196,10 @@ export default function useStatementTableController({
     let cancelled = false
     async function queryTimeRanges() {
       try {
-        await ds.statementsTimeRangesGet({ handleError: 'custom' })
+        await ds.statementsTimeRangesGet({
+          handleError: 'custom',
+          timeout: 5000
+        })
         if (!cancelled) {
           setBackendMode('old')
         }

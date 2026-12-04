@@ -972,3 +972,24 @@ describe('SQL statements list page', () => {
     })
   })
 })
+
+describe('Statement backend detection', () => {
+  it('loads the list when the time range probe stalls', () => {
+    cy.login('root')
+    const api = Cypress.env('apiBasePath')
+    cy.intercept('GET', `${api}statements/time_ranges*`, {
+      delay: 30000,
+      body: []
+    }).as('slowProbe')
+    cy.intercept('GET', `${api}statements/list*`).as('healthyList')
+
+    cy.fixture('uri.json').then((uri) => cy.visit(uri.statement))
+    cy.get('@slowProbe.all').should('have.length', 1)
+    cy.get('@healthyList.all').should('have.length', 0)
+    cy.wait('@healthyList', { requestTimeout: 12000 }).then(({ response }) => {
+      expect(response.statusCode).to.equal(200)
+    })
+    cy.get('[data-e2e=statements_table]').should('be.visible')
+    cy.get('@healthyList.all').should('have.length', 1)
+  })
+})

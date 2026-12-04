@@ -23,8 +23,8 @@ import {
   SettingOutlined
 } from '@ant-design/icons'
 import { useTranslation } from 'react-i18next'
-import { useMount, useSessionStorage } from 'react-use'
-import { useMemoizedFn } from 'ahooks'
+import { useSearchParams } from 'react-router-dom'
+import { useLatest, useMemoizedFn } from 'ahooks'
 import { sortBy } from 'lodash'
 import formatSql from '@lib/utils/sqlFormatter'
 import {
@@ -55,7 +55,10 @@ import { onLegendItemOver, onLegendItemOut } from './legendAction'
 import { InstanceType } from './ListDetail/ListDetailTable'
 import { isDistro } from '@lib/utils/distro'
 import { TopSQLContext } from '../../context'
-import { useURLTimeRange } from '@lib/hooks/useURLTimeRange'
+import {
+  createLatestTopSQLInstanceRequest,
+  resolveTopSQLInstance
+} from '../../utils/instances'
 
 const { Option } = Select
 const CHART_BAR_WIDTH = 8
@@ -115,11 +118,25 @@ export function TopSQLList() {
   const { topSQLConfig, isConfigLoading, updateConfig, haveHistoryData } =
     useTopSQLConfig()
   const [showSettings, setShowSettings] = useState(false)
-  const [instance, setInstance] = useSessionStorage<TopsqlInstanceItem | null>(
-    'topsql.instance',
-    null
+  const [params, setParams] = useSearchParams()
+  const from = params.get('from') || '1800'
+  const to = params.get('to') || 'now'
+  const timeRange = useMemo<TimeRange>(
+    () =>
+      to === 'now'
+        ? { type: 'recent', value: Number(from) }
+        : { type: 'absolute', value: [Number(from), Number(to)] },
+    [from, to]
   )
-  const { timeRange, setTimeRange } = useURLTimeRange()
+  const setTimeRange = (range: TimeRange) => {
+    const next = new URLSearchParams(params)
+    next.set(
+      'from',
+      String(range.type === 'recent' ? range.value : range.value[0])
+    )
+    next.set('to', range.type === 'recent' ? 'now' : String(range.value[1]))
+    setParams(next)
+  }
   const [limit, setLimit] = useState(5)
   const [groupBy, setGroupBy] = useState(AggLevel.Query)
   const [selectedOrderBy, setOrderBy] = useState(OrderBy.CpuTime)
@@ -144,6 +161,17 @@ export function TopSQLList() {
     isLoading: isInstancesLoading,
     fetchInstances
   } = useInstances(timeRange)
+  const selected = resolveTopSQLInstance(
+    instances,
+    params.get('instance'),
+    params.get('instance_type')
+  )
+  const name = selected?.instance
+  const type = selected?.instance_type
+  const instance = useMemo(
+    () => (name && type ? { instance: name, instance_type: type } : null),
+    [name, type]
+  )
   const {
     data: tikvNetworkIoCollection,
     isLoading: isTikvNetworkIoCollectionLoading,
@@ -245,19 +273,11 @@ export function TopSQLList() {
     [setTimeRange]
   )
 
-  const fetchInstancesAndSelectInstance = useMemoizedFn(async () => {
-    const [firstInstance] = await fetchInstances(timeRange)
-
-    // Select the first instance if there not instance selected
-    if (!!instance) {
-      return
-    }
-    setInstance(firstInstance)
-  })
-
-  useMount(() => {
-    fetchInstancesAndSelectInstance()
-  })
+  const query = useMemo(
+    () => ({ instance, timeRange, limit, groupBy, orderBy }),
+    [instance, timeRange, limit, groupBy, orderBy]
+  )
+  const latestQuery = useLatest(query)
 
   const chartRef = useRef<any>(null)
 
@@ -343,7 +363,10 @@ export function TopSQLList() {
               <InstanceSelect
                 value={instance}
                 onChange={(inst) => {
-                  setInstance(inst)
+                  const next = new URLSearchParams(params)
+                  next.set('instance', inst.instance!)
+                  next.set('instance_type', inst.instance_type!)
+                  setParams(next)
                   if (inst) {
                     telemetry.finishSelectInstance(inst?.instance_type!)
                   }
@@ -362,9 +385,12 @@ export function TopSQLList() {
                 }}
                 instances={instances}
                 disabled={isLoading || isInstancesLoading}
-                onDropdownVisibleChange={(open) =>
-                  open && telemetry.openSelectInstance()
-                }
+                onDropdownVisibleChange={(open) => {
+                  if (!open) return
+                  if (!instances.length && !isInstancesLoading)
+                    fetchInstances(timeRange)
+                  telemetry.openSelectInstance()
+                }}
               />
               <LimitTimeRange
                 value={timeRange}
@@ -482,10 +508,17 @@ export function TopSQLList() {
 
               <AutoRefreshButton
                 defaultValue={ctx?.cfg.autoRefresh === false ? 0 : undefined}
-                disabled={isLoading}
+                disabled={!instance || isLoading}
                 onRefresh={async () => {
-                  await fetchInstancesAndSelectInstance()
-                  updateTopSQLData(instance, timeRange, limit)
+                  if (!instance) return
+                  const catalog = await fetchInstances(timeRange)
+                  if (
+                    catalog &&
+                    query === latestQuery.current &&
+                    resolveTopSQLInstance(catalog, name, type)
+                  ) {
+                    updateTopSQLData(instance, timeRange, limit)
+                  }
                 }}
               />
               {isLoading && (
@@ -587,6 +620,10 @@ export function TopSQLList() {
               ) : undefined
             }
           />
+        ) : !instance ? (
+          <Card noMarginBottom noMarginTop>
+            {t('topsql.select_instance_hint')}
+          </Card>
         ) : (
           <>
             <div
@@ -916,8 +953,12 @@ const useTopSQLConfig = () => {
 const useInstances = (timeRange: TimeRange) => {
   const ctx = useContext(TopSQLContext)
 
-  const [instances, setInstances] = useState<TopsqlInstanceItem[]>([])
+  const [catalog, setCatalog] = useState<{
+    range: TimeRange
+    instances: TopsqlInstanceItem[]
+  }>()
   const [isLoading, setLoading] = useState(false)
+  const latestCatalog = useRef(createLatestTopSQLInstanceRequest())
 
   const fetchInstances = useCallback(
     async (_timeRange: TimeRange | null) => {
@@ -925,40 +966,49 @@ const useInstances = (timeRange: TimeRange) => {
         return []
       }
 
-      const [start, end] = toTimeRangeValue(_timeRange)
-      const resp = await ctx!.ds.topsqlInstancesGet(
-        String(end),
-        String(start),
-        ctx?.cfg.dataSource
-      )
-      // Deduplicate by instance and instance_type combination
-      const instanceMap = new Map<string, TopsqlInstanceItem>()
-      ;(resp.data.data || []).forEach((item) => {
-        const key = `${item.instance}_${item.instance_type}`
-        if (item.instance && item.instance_type && !instanceMap.has(key)) {
-          instanceMap.set(key, item)
-        }
-      })
-      const data = sortBy(Array.from(instanceMap.values()), [
-        'instance_type',
-        'instance'
-      ])
+      setLoading(true)
+      return latestCatalog
+        .current(
+          async () => {
+            const [start, end] = toTimeRangeValue(_timeRange)
+            const resp = await ctx!.ds.topsqlInstancesGet(
+              String(end),
+              String(start),
+              ctx?.cfg.dataSource
+            )
+            // Deduplicate by instance and instance_type combination
+            const instanceMap = new Map<string, TopsqlInstanceItem>()
+            ;(resp.data.data || []).forEach((item) => {
+              const key = `${item.instance}_${item.instance_type}`
+              if (
+                item.instance &&
+                item.instance_type &&
+                !instanceMap.has(key)
+              ) {
+                instanceMap.set(key, item)
+              }
+            })
+            const data = sortBy(Array.from(instanceMap.values()), [
+              'instance_type',
+              'instance'
+            ])
 
-      setInstances(data)
-      return data
+            return data
+          },
+          (instances) => setCatalog({ range: _timeRange, instances }),
+          () => setLoading(false)
+        )
+        .catch(() => null) // The API interceptor reports catalog errors; leave the picker retryable.
     },
     [ctx]
   )
 
   useEffect(() => {
-    setLoading(true)
-    fetchInstances(timeRange).finally(() => {
-      setLoading(false)
-    })
+    fetchInstances(timeRange)
   }, [timeRange, fetchInstances])
 
   return {
-    instances,
+    instances: catalog?.range === timeRange ? catalog.instances : [],
     fetchInstances,
     isLoading
   }

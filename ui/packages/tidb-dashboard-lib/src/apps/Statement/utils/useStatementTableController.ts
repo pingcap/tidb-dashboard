@@ -186,37 +186,36 @@ export default function useStatementTableController({
   // don't send a duplicate /statements/list request once /statements/time_ranges 404s.
   const [backendMode, setBackendMode] =
     useState<StatementBackendMode>('checking')
-  const oldBackend = backendMode === 'old'
 
   // check old or new backend
   // the new backend removed the `/statements/time_ranges` API
   // so if get 404, then it's the new backend
   // else the old backend
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
+    // Bound the wait for the list, while allowing a late probe to identify
+    // a legacy backend. Until then, query exactly the selected range.
+    const timer = setTimeout(() => setBackendMode('new'), 5000)
     async function queryTimeRanges() {
       try {
         await ds.statementsTimeRangesGet({
           handleError: 'custom',
-          timeout: 5000
+          signal: controller.signal
         })
-        if (!cancelled) {
-          setBackendMode('old')
-        }
+        if (!controller.signal.aborted) setBackendMode('old')
       } catch (e) {
-        if (cancelled) {
-          return
+        if (!controller.signal.aborted) {
+          setBackendMode((e as any).response?.status === 404 ? 'new' : 'old')
         }
-        if ((e as any).response?.status === 404) {
-          setBackendMode('new')
-        } else {
-          setBackendMode('old')
-        }
+      } finally {
+        clearTimeout(timer)
       }
     }
+    setBackendMode('checking')
     queryTimeRanges()
     return () => {
-      cancelled = true
+      clearTimeout(timer)
+      controller.abort()
     }
   }, [ds])
 
@@ -300,7 +299,8 @@ export default function useStatementTableController({
     configLoaded
   })
 
-  useChange(() => {
+  useEffect(() => {
+    let obsolete = false
     if (!canFetchList) {
       return
     }
@@ -312,7 +312,7 @@ export default function useStatementTableController({
       // The cache key is built over queryOptions, instead of evaluated one.
       // So that when passing in same relative times options (e.g. Recent 15min)
       // the cache can be reused.
-      const cacheKey = JSON.stringify(queryOptions)
+      const cacheKey = JSON.stringify([queryOptions, effectiveWindowSize])
       {
         const cache = cacheMgr?.get(cacheKey)
         if (cache) {
@@ -341,10 +341,8 @@ export default function useStatementTableController({
 
       const timeRange = toTimeRangeValue(queryOptions.timeRange)
       // enlarge the time range automatically for old tidb-dashboard backend
-      if (oldBackend) {
-        timeRange[0] -= effectiveWindowSize
-        timeRange[1] += effectiveWindowSize
-      }
+      timeRange[0] -= effectiveWindowSize
+      timeRange[1] += effectiveWindowSize
 
       try {
         console.log('queryOptions', queryOptions)
@@ -358,6 +356,7 @@ export default function useStatementTableController({
           queryOptions.searchText,
           { handleError: 'custom' }
         )
+        if (obsolete) return
         const data = {
           list: res?.data || [],
           timeRange
@@ -375,15 +374,19 @@ export default function useStatementTableController({
         }
         cacheMgr?.set(cacheKey, cacheEntity)
       } catch (e) {
+        if (obsolete) return
         setData(undefined)
         setErrors((prev) => prev.concat(e))
       } finally {
-        setDataLoading(false)
+        if (!obsolete) setDataLoading(false)
       }
     }
 
     queryStatementList()
-  }, [queryOptions, effectiveWindowSize, backendMode, canFetchList])
+    return () => {
+      obsolete = true
+    }
+  }, [ds, cacheMgr, queryOptions, effectiveWindowSize, canFetchList])
 
   const availableColumnsInTable = useMemo(
     () => statementColumns(data?.list ?? [], schemaColumns, showFullSQL),

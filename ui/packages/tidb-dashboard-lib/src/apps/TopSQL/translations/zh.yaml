@@ -1,5 +1,6 @@
 topsql:
   select_instance: 选择实例
+  loading_instances: 正在加载实例…
   select_instance_hint: 选择实例后查看 Top SQL。
   nav_title: Top SQL
   alert_header:

@@ -60,5 +60,8 @@ linters-settings:
     exclude:
       - "^\\s*@"
   goheader:
+    values:
+      regexp:
+        COPYRIGHT_YEAR: '20[0-9]{2}'
     template: |-
-      Copyright {{ YEAR }} PingCAP, Inc. Licensed under Apache-2.0.
+      Copyright {{ COPYRIGHT_YEAR }} PingCAP, Inc. Licensed under Apache-2.0.

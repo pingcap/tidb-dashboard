@@ -1,6 +1,7 @@
 import React, { useContext } from 'react'
-import { Card, Result } from 'antd'
-import { Root, ParamsPageWrapper } from '@lib/components'
+import { Result } from 'antd'
+import { LockOutlined } from '@ant-design/icons'
+import { Card, Root, ParamsPageWrapper } from '@lib/components'
 import { HashRouter as Router, Route, Routes } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 
@@ -24,7 +25,8 @@ function LogSearchDisabledNotice() {
   return (
     <Card>
       <Result
-        status="403"
+        status="warning"
+        icon={<LockOutlined />}
         title={t('search_logs.disabled.title')}
         subTitle={t('search_logs.disabled.description')}
       />

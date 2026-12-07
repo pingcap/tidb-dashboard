@@ -5,6 +5,9 @@ search_logs:
     detail: Search Result
     history: History
     show_sidebar: Download or Show Progress
+  disabled:
+    title: Log Search is disabled
+    description: Log Search has been disabled by the administrator via configuration.
   page:
     intro: Preview and download logs by clicking Search
     tip: The preview shows only the first 500 logs

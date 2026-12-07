@@ -156,7 +156,7 @@ function Sider({
     // warning: "diagnose" app doesn't release yet
     // useAppMenuItem(registry, 'diagnose'),
     useAppMenuItem(registry, 'monitoring'),
-    useAppMenuItem(registry, 'search_logs'),
+    useAppMenuItem(registry, 'search_logs', appInfo?.enable_log_search ?? true),
     useAppMenuItem(registry, 'resource_manager', supportResourceManager),
     // useAppMenuItem(registry, '__APP_NAME__'),
     // NOTE: Don't remove above comment line, it is a placeholder for code generator

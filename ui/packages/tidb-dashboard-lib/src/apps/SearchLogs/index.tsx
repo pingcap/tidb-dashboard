@@ -1,9 +1,12 @@
 import React, { useContext } from 'react'
+import { Card, Result } from 'antd'
 import { Root, ParamsPageWrapper } from '@lib/components'
 import { HashRouter as Router, Route, Routes } from 'react-router-dom'
+import { useTranslation } from 'react-i18next'
 
 import { useLocationChange } from '@lib/hooks/useLocationChange'
 import { addTranslations } from '@lib/utils/i18n'
+import { store } from '@lib/utils/store'
 
 import { LogSearch, LogSearchHistory, LogSearchDetail } from './pages'
 import { SearchLogsContext } from './context'
@@ -11,8 +14,33 @@ import translations from './translations'
 
 addTranslations(translations)
 
+function useLogSearchDisabled() {
+  return store.useState((s) => s.appInfo?.enable_log_search) === false
+}
+
+function LogSearchDisabledNotice() {
+  const { t } = useTranslation()
+
+  return (
+    <Card>
+      <Result
+        status="403"
+        title={t('search_logs.disabled.title')}
+        subTitle={t('search_logs.disabled.description')}
+      />
+    </Card>
+  )
+}
+
 function AppRoutes() {
   useLocationChange()
+  const logSearchDisabled = useLogSearchDisabled()
+
+  if (logSearchDisabled) {
+    // The backend rejects every /logs/* request while Log Search is disabled;
+    // do not mount any page that would send such requests.
+    return <LogSearchDisabledNotice />
+  }
 
   return (
     <Routes>

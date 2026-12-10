@@ -2,6 +2,8 @@ topsql:
   select_instance: Select instance
   loading_instances: Loading instances…
   select_instance_hint: Select an instance to view Top SQL.
+  instance_select:
+    all_instances: 'All {{type}} instances'
   nav_title: Top SQL
   alert_header:
     title: Feature Not Enabled

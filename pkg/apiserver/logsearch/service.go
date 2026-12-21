@@ -40,31 +40,24 @@ type Service struct {
 func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service {
 	log.Info("Log Search service initialized", zap.Bool("enable_log_search", config.EnableLogSearch))
 
-	var dir string
-	if config.EnableLogSearch || config.TempDir != "" {
-		dir = config.TempDir
-		if dir == "" {
-			// Keep the default directory stable across restarts so persisted task
-			// groups can be cleaned up safely after the service is restarted.
-			dir = filepath.Join(config.DataDir, "logs")
-		}
-		var err error
-		dir, err = filepath.Abs(dir)
-		if err != nil {
-			log.Fatal("Failed to resolve directory for storing logs", zap.Error(err))
-		}
+	dir := config.TempDir
+	if dir == "" {
+		// Keep the default directory stable across restarts so persisted task
+		// groups can be cleaned up safely after the service is restarted.
+		dir = filepath.Join(config.DataDir, "logs")
 	}
-	err := autoMigrate(db)
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		log.Fatal("Failed to resolve directory for storing logs", zap.Error(err))
+	}
+	err = autoMigrate(db)
 	if err != nil {
 		log.Fatal("Failed to initialize database", zap.Error(err))
 	}
-	// When Log Search is disabled and no explicit temporary directory is
-	// configured, keep the log store directory empty so that neither the
-	// default directory nor any stale stored data is touched while disabled.
-	// Stored task groups will be cleaned up on the next enabled startup.
-	if dir != "" {
-		cleanupAllTasks(db, dir)
-	}
+	// Always clean up persisted task groups on startup, even when Log Search
+	// is disabled, so disabling the feature on an existing cluster reclaims
+	// stale log archives. cleanupAllTasks never creates dir.
+	cleanupAllTasks(db, dir)
 
 	service := &Service{
 		config:            config,
@@ -110,7 +103,7 @@ func (s *Service) mwLogSearchEnabled() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if !s.config.EnableLogSearch {
 			c.Status(http.StatusForbidden)
-			rest.Error(c, utils.ErrLogSearchDisabled.New("Log Search is disabled by configuration").WithProperty(rest.HTTPCodeProperty(http.StatusForbidden)))
+			rest.Error(c, utils.ErrLogSearchDisabled.New("Log Search is disabled by configuration"))
 			c.Abort()
 			return
 		}

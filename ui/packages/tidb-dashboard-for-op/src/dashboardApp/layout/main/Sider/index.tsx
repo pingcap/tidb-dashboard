@@ -54,11 +54,14 @@ function DisabledMenuContent({
       <span
         ref={ref}
         id={id}
+        tabIndex={0}
         className={styles.disabledMenuContent}
         onClick={(e) => {
           e.stopPropagation()
           setVisible(true)
         }}
+        onFocus={() => setVisible(true)}
+        onBlur={() => setVisible(false)}
       >
         {icon}
         <span>{label}</span>

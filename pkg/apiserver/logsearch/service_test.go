@@ -153,9 +153,57 @@ func TestNewServiceDisabledKeepsNoLogStoreDirectory(t *testing.T) {
 	cfg.TempDir = ""
 	db := newTestDB(t)
 
-	service := NewService(nopLifecycle{}, cfg, db)
-	require.Empty(t, service.logStoreDirectory, "disabled Log Search must not resolve a log store directory")
+	expectedDir, err := filepath.Abs(filepath.Join(dataDir, "logs"))
+	require.NoError(t, err)
 
-	_, err := os.Stat(filepath.Join(dataDir, "logs"))
+	service := NewService(nopLifecycle{}, cfg, db)
+	require.Equal(t, expectedDir, service.logStoreDirectory, "disabled Log Search must still resolve the default log store directory for cleanup")
+
+	_, err = os.Stat(expectedDir)
 	require.ErrorIs(t, err, fs.ErrNotExist, "disabled Log Search must not create the default log directory")
+}
+
+func TestNewServiceDisabledCleansUpExistingTaskGroups(t *testing.T) {
+	dataDir := t.TempDir()
+	logRoot := filepath.Join(dataDir, "logs")
+	taskDir := filepath.Join(logRoot, "1")
+	require.NoError(t, os.MkdirAll(taskDir, 0o700))
+	archivePath := filepath.Join(taskDir, "task.zip")
+	require.NoError(t, os.WriteFile(archivePath, []byte("stale"), 0o600))
+
+	db := newTestDB(t)
+	logStoreDir := taskDir
+	taskGroup := &TaskGroupModel{
+		SearchRequest: &SearchLogRequest{StartTime: 1, EndTime: 2},
+		State:         TaskGroupStateFinished,
+		LogStoreDir:   &logStoreDir,
+	}
+	require.NoError(t, db.Create(taskGroup).Error)
+	task := &TaskModel{
+		TaskGroupID: taskGroup.ID,
+		State:       TaskStateFinished,
+	}
+	require.NoError(t, db.Create(task).Error)
+	preview := &PreviewModel{
+		TaskID:      task.ID,
+		TaskGroupID: taskGroup.ID,
+		Message:     "stale preview",
+	}
+	require.NoError(t, db.Create(preview).Error)
+
+	cfg := config.Default()
+	cfg.EnableLogSearch = false
+	cfg.DataDir = dataDir
+	cfg.TempDir = ""
+
+	_ = NewService(nopLifecycle{}, cfg, db)
+
+	_, err := os.Stat(taskDir)
+	require.ErrorIs(t, err, fs.ErrNotExist, "disabled Log Search startup must remove stale task archive directories")
+
+	for _, m := range []interface{}{&TaskGroupModel{}, &TaskModel{}, &PreviewModel{}} {
+		var count int64
+		require.NoError(t, db.Model(m).Count(&count).Error)
+		require.Equal(t, int64(0), count, "disabled Log Search startup must clear stale database rows for %T", m)
+	}
 }

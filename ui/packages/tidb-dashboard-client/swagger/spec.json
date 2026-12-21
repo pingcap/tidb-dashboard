@@ -4734,6 +4734,9 @@
                 "enable_experimental": {
                     "type": "boolean"
                 },
+                "enable_log_search": {
+                    "type": "boolean"
+                },
                 "enable_telemetry": {
                     "type": "boolean"
                 },

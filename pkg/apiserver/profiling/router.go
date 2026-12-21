@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pingcap/log"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
@@ -66,6 +68,14 @@ func (s *Service) handleStartGroup(c *gin.Context) {
 	}
 	if err := validateTargets(req.Targets); err != nil {
 		rest.Error(c, rest.ErrBadRequest.NewWithNoMessage())
+		return
+	}
+	logger := log.L().With(zap.String("remoteAddr", c.ClientIP()))
+	if session := utils.GetSession(c); session != nil {
+		logger = logger.With(zap.String("user", session.DisplayName))
+	}
+	if err := validateManualTargets(c.Request.Context(), req.Targets, s.fetchProfilingTopology, logger); err != nil {
+		rest.Error(c, rest.ErrBadRequest.Wrap(err, "Profiling targets could not be validated"))
 		return
 	}
 

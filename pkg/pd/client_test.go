@@ -50,3 +50,20 @@ func Test_Get_withHeader(t *testing.T) {
 	d3, _ := resp3.Body()
 	require.Equal(t, "", string(d3))
 }
+
+func Test_WithContextDoesNotChangeOriginalClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte("ok"))
+	}))
+	defer server.Close()
+	client := newTestClient(t).WithBaseURL(server.URL)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, err := client.WithContext(ctx).Get("")
+	require.Error(t, err)
+	response, err := client.Get("")
+	require.NoError(t, err)
+	body, err := response.Body()
+	require.NoError(t, err)
+	require.Equal(t, "ok", string(body))
+}

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/pingcap/log"
+	"go.uber.org/zap"
 	"gorm.io/gorm"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
@@ -68,6 +70,14 @@ func (s *Service) handleStartGroup(c *gin.Context) {
 		rest.Error(c, rest.ErrBadRequest.NewWithNoMessage())
 		return
 	}
+	logger := log.L().With(zap.String("remoteAddr", c.ClientIP()))
+	if session := utils.GetSession(c); session != nil {
+		logger = logger.With(zap.String("user", session.DisplayName))
+	}
+	if err := validateManualTargets(c.Request.Context(), req.Targets, s.fetchProfilingTopology, logger); err != nil {
+		rest.Error(c, rest.ErrBadRequest.Wrap(err, "Profiling targets could not be validated"))
+		return
+	}
 
 	if req.DurationSecs == 0 {
 		req.DurationSecs = config.DefaultProfilingAutoCollectionDurationSecs
@@ -80,7 +90,11 @@ func (s *Service) handleStartGroup(c *gin.Context) {
 		req: req,
 		ch:  make(chan struct{}, 1),
 	}
-	s.sessionCh <- session
+	if err := s.enqueueManualRequest(session); err != nil {
+		rest.Error(c, ErrIgnoredRequest.Wrap(err, "profiling service is stopping; retry when it is available").
+			WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable)))
+		return
+	}
 	select {
 	case <-session.ch:
 		if session.err != nil {

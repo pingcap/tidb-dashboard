@@ -38,6 +38,8 @@ type Service struct {
 }
 
 func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service {
+	log.Info("Log Search service initialized", zap.Bool("enable_log_search", config.EnableLogSearch))
+
 	dir := config.TempDir
 	if dir == "" {
 		// Keep the default directory stable across restarts so persisted task
@@ -52,6 +54,9 @@ func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service
 	if err != nil {
 		log.Fatal("Failed to initialize database", zap.Error(err))
 	}
+	// Always clean up persisted task groups on startup, even when Log Search
+	// is disabled, so disabling the feature on an existing cluster reclaims
+	// stale log archives. cleanupAllTasks never creates dir.
 	cleanupAllTasks(db, dir)
 
 	service := &Service{
@@ -74,7 +79,7 @@ func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service
 }
 
 func RegisterRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
-	endpoint := r.Group("/logs")
+	endpoint := r.Group("/logs", s.mwLogSearchEnabled())
 	{
 		endpoint.GET("/download", s.DownloadLogs)
 		endpoint.Use(auth.MWAuthRequired())
@@ -88,6 +93,21 @@ func RegisterRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
 			endpoint.POST("/taskgroups/:id/cancel", s.CancelTask)
 			endpoint.DELETE("/taskgroups/:id", s.DeleteTaskGroup)
 		}
+	}
+}
+
+// mwLogSearchEnabled blocks all Log Search API requests, including the
+// unauthenticated download endpoint, when the service is disabled by
+// configuration.
+func (s *Service) mwLogSearchEnabled() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if !s.config.EnableLogSearch {
+			c.Status(http.StatusForbidden)
+			rest.Error(c, utils.ErrLogSearchDisabled.New("Log Search is disabled by configuration"))
+			c.Abort()
+			return
+		}
+		c.Next()
 	}
 }
 

@@ -92,6 +92,15 @@
         background: rgba(lighten(@primary-color, 20%), 0.2);
       }
 
+      &.ant-menu-item-disabled {
+        &:hover::before {
+          background: none;
+        }
+        &::after {
+          display: none;
+        }
+      }
+
       a {
         color: #666;
         transition-duration: 0s;
@@ -124,6 +133,11 @@
       }
     }
   }
+}
+
+.disabledMenuContent {
+  display: block;
+  width: 100%;
 }
 
 :global {

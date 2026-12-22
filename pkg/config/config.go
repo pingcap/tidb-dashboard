@@ -33,6 +33,7 @@ type Config struct {
 	EnableTelemetry       bool
 	EnableExperimental    bool
 	EnableKeyVisualizer   bool
+	EnableLogSearch       bool
 	DisableCustomPromAddr bool
 	FeatureVersion        string // assign the target TiDB version when running TiDB Dashboard as standalone mode
 
@@ -51,6 +52,7 @@ func Default() *Config {
 		EnableTelemetry:       false,
 		EnableExperimental:    false,
 		EnableKeyVisualizer:   true,
+		EnableLogSearch:       true,
 		DisableCustomPromAddr: false,
 		FeatureVersion:        version.PDVersion,
 		NgmTimeout:            30, // s

@@ -1,11 +1,11 @@
-import React, { useState, useMemo } from 'react'
+import React, { useState, useMemo, useRef, useEffect } from 'react'
 import {
   ExperimentOutlined,
   BugOutlined,
   AimOutlined
   // PullRequestOutlined
 } from '@ant-design/icons'
-import { Layout, Menu } from 'antd'
+import { Layout, Menu, Tooltip } from 'antd'
 import { Link } from 'react-router-dom'
 import { useEventListener } from 'ahooks'
 import { useTranslation } from 'react-i18next'
@@ -15,17 +15,93 @@ import styles from './index.module.less'
 
 import { store, useIsFeatureSupport } from '@pingcap/tidb-dashboard-lib'
 
+function DisabledMenuContent({
+  id,
+  icon,
+  label,
+  tooltip
+}: {
+  id: string
+  icon?: React.ReactNode
+  label: React.ReactNode
+  tooltip: string
+}) {
+  const [visible, setVisible] = useState(false)
+  const ref = useRef<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    if (!visible) {
+      return
+    }
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (ref.current && !ref.current.contains(event.target as Node)) {
+        setVisible(false)
+      }
+    }
+    document.addEventListener('mousedown', handleOutsideClick)
+    return () => {
+      document.removeEventListener('mousedown', handleOutsideClick)
+    }
+  }, [visible])
+
+  return (
+    <Tooltip
+      title={tooltip}
+      placement="right"
+      visible={visible}
+      onVisibleChange={setVisible}
+    >
+      <span
+        ref={ref}
+        id={id}
+        tabIndex={0}
+        className={styles.disabledMenuContent}
+        onClick={(e) => {
+          e.stopPropagation()
+          setVisible(true)
+        }}
+        onFocus={() => setVisible(true)}
+        onBlur={() => setVisible(false)}
+      >
+        {icon}
+        <span>{label}</span>
+      </span>
+    </Tooltip>
+  )
+}
+
 function useAppMenuItem(
   registry,
   appId,
   enable: boolean = true,
   title?: string,
-  hideIcon?: boolean
+  hideIcon?: boolean,
+  disabledTooltip?: string
 ) {
   const { t } = useTranslation()
   const app = registry.apps[appId]
-  if (!enable || !app) {
+  if (!app) {
     return null
+  }
+  if (!enable) {
+    if (!disabledTooltip) {
+      return null
+    }
+    return (
+      <Menu.Item
+        key={appId}
+        data-e2e={`menu_item_${appId}`}
+        disabled
+        title={false}
+      >
+        <DisabledMenuContent
+          id={appId}
+          icon={!hideIcon && app.icon ? <app.icon /> : null}
+          label={title ? title : t(`${appId}.nav_title`, appId)}
+          tooltip={disabledTooltip}
+        />
+      </Menu.Item>
+    )
   }
   return (
     <Menu.Item key={appId} data-e2e={`menu_item_${appId}`}>
@@ -156,7 +232,14 @@ function Sider({
     // warning: "diagnose" app doesn't release yet
     // useAppMenuItem(registry, 'diagnose'),
     useAppMenuItem(registry, 'monitoring'),
-    useAppMenuItem(registry, 'search_logs'),
+    useAppMenuItem(
+      registry,
+      'search_logs',
+      appInfo?.enable_log_search ?? true,
+      undefined,
+      false,
+      t('search_logs.disabled.description')
+    ),
     useAppMenuItem(registry, 'resource_manager', supportResourceManager),
     // useAppMenuItem(registry, '__APP_NAME__'),
     // NOTE: Don't remove above comment line, it is a placeholder for code generator

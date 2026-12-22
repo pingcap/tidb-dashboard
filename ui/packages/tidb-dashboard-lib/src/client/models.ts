@@ -1280,7 +1280,13 @@ export interface InfoInfoResponse {
      */
     'enable_experimental'?: boolean;
     /**
-     * 
+     *
+     * @type {boolean}
+     * @memberof InfoInfoResponse
+     */
+    'enable_log_search'?: boolean;
+    /**
+     *
      * @type {boolean}
      * @memberof InfoInfoResponse
      */

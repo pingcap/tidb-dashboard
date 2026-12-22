@@ -67,6 +67,7 @@ type InfoResponse struct { // nolint
 	Version            *version.Info  `json:"version"`
 	EnableTelemetry    bool           `json:"enable_telemetry"`
 	EnableExperimental bool           `json:"enable_experimental"`
+	EnableLogSearch    bool           `json:"enable_log_search"`
 	SupportedFeatures  []string       `json:"supported_features"`
 	NgmState           utils.NgmState `json:"ngm_state"`
 }
@@ -105,6 +106,7 @@ func (s *Service) infoHandler(c *gin.Context) {
 		Version:            version.GetInfo(),
 		EnableTelemetry:    s.params.Config.EnableTelemetry,
 		EnableExperimental: s.params.Config.EnableExperimental,
+		EnableLogSearch:    s.params.Config.EnableLogSearch,
 		SupportedFeatures:  s.params.FeatureFlags.SupportedFeatures(),
 		NgmState:           ngmState,
 	}

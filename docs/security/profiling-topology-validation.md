@@ -23,6 +23,12 @@ includes the user when available, remote address, kind, requested endpoints,
 timeout, and lookup error. A failed lookup does not disable checks of other kinds
 whose lookups succeeded. Invalid host syntax, ports, and node kinds remain rejected.
 Cancelling the caller's request aborts validation instead of using the fallback.
+Manual requests check the existing service lifecycle before admission and return
+HTTP 503 if the service is already stopping. A blocked admission wait also observes
+service cancellation. The queue is initialized synchronously and stays open when
+its consumer stops, avoiding initialization and send/close races. Topology lookup
+retains its caller context and two-second budget; admitted requests retain the
+existing five-second result wait. Background collection cancellation is unchanged.
 
 This is best-effort hardening, not a complete SSRF boundary: persistent lookup
 failures leave affected targets unrestricted by topology. No cache, deployment-mode

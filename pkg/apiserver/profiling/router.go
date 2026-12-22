@@ -90,7 +90,11 @@ func (s *Service) handleStartGroup(c *gin.Context) {
 		req: req,
 		ch:  make(chan struct{}, 1),
 	}
-	s.sessionCh <- session
+	if err := s.enqueueManualRequest(session); err != nil {
+		rest.Error(c, ErrIgnoredRequest.Wrap(err, "profiling service is stopping; retry when it is available").
+			WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable)))
+		return
+	}
 	select {
 	case <-session.ch:
 		if session.err != nil {

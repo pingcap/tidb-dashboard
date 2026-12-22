@@ -69,7 +69,7 @@ var newService = fx.Provide(func(lc fx.Lifecycle, p ServiceParams, fts *fetchers
 	if err := autoMigrate(p.LocalStore); err != nil {
 		return nil, err
 	}
-	s := &Service{params: p, fetchers: fts}
+	s := &Service{params: p, fetchers: fts, sessionCh: make(chan *StartRequestSession, 1000)}
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			s.lifecycleCtx = ctx
@@ -87,10 +87,20 @@ var newService = fx.Provide(func(lc fx.Lifecycle, p ServiceParams, fts *fetchers
 	return s, nil
 })
 
+func (s *Service) enqueueManualRequest(session *StartRequestSession) error {
+	if err := s.lifecycleCtx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.sessionCh <- session:
+		return nil
+	case <-s.lifecycleCtx.Done():
+		return s.lifecycleCtx.Err()
+	}
+}
+
 func (s *Service) serviceLoop(ctx context.Context) {
 	cfgCh := s.params.ConfigManager.NewPushChannel()
-	s.sessionCh = make(chan *StartRequestSession, 1000)
-	defer close(s.sessionCh)
 
 	var dc *config.DynamicConfig
 	var timeCh <-chan time.Time = make(chan time.Time, 1)
@@ -124,6 +134,9 @@ func (s *Service) serviceLoop(ctx context.Context) {
 				_, _ = s.exclusiveExecute(ctx, req)
 			}
 		case session := <-s.sessionCh:
+			if ctx.Err() != nil {
+				return
+			}
 			s.handleRequest(ctx, session, dc)
 		}
 	}

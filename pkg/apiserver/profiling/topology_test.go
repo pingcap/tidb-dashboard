@@ -163,7 +163,10 @@ func newProfilingTopologyService(t *testing.T, handler http.HandlerFunc) *Servic
 	t.Cleanup(server.Close)
 	lifecycle := fxtest.NewLifecycle(t)
 	cfg := &config.Config{PDEndPoint: server.URL}
-	return &Service{params: ServiceParams{PDClient: pd.NewPDClient(lifecycle, httpc.NewHTTPClient(lifecycle, cfg), cfg)}}
+	return &Service{
+		params:       ServiceParams{PDClient: pd.NewPDClient(lifecycle, httpc.NewHTTPClient(lifecycle, cfg), cfg)},
+		lifecycleCtx: context.Background(),
+	}
 }
 
 func TestFetchProfilingTopologyMatchesUIEndpoints(t *testing.T) {

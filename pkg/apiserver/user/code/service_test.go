@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -150,4 +151,83 @@ func TestRejectLegacySharingCodes(t *testing.T) {
 	require.NotNil(t, session)
 	require.Equal(t, current.SSOConfigRevision, session.SSOConfigRevision)
 	require.False(t, session.IsShareable)
+}
+
+func TestSharingRevocation(test *testing.T) {
+	service := NewService()
+	original := &utils.SessionUser{Version: utils.SessionVersion, IsShareable: true, IsWriteable: true}
+	oldCode := service.SharingCodeFromSession(original, time.Hour, false)
+	require.NotNil(test, oldCode)
+	session := service.NewSessionFromSharingCode(*oldCode)
+	require.NotNil(test, session)
+	require.True(test, service.IsSessionValid(session))
+	require.NotEmpty(test, session.SharedSessionRevision)
+	require.Empty(test, original.SharedSessionRevision)
+
+	payload, err := json.Marshal(session)
+	require.NoError(test, err)
+	var restored utils.SessionUser
+	require.NoError(test, json.Unmarshal(payload, &restored))
+	require.True(test, service.IsSessionValid(&restored))
+	require.False(test, service.IsSessionValid(nil))
+	require.False(test, service.IsSessionValid(&utils.SessionUser{}))
+	require.False(test, NewService().IsSessionValid(&restored))
+
+	service.ResetEncryptionKey()
+	require.Nil(test, service.NewSessionFromSharingCode(*oldCode))
+	require.False(test, service.IsSessionValid(session))
+	require.False(test, service.IsSessionValid(&restored))
+	freshCode := service.SharingCodeFromSession(original, time.Hour, true)
+	require.NotNil(test, freshCode)
+	freshSession := service.NewSessionFromSharingCode(*freshCode)
+	require.NotNil(test, freshSession)
+	require.True(test, service.IsSessionValid(freshSession))
+	require.NotEqual(test, session.SharedSessionRevision, freshSession.SharedSessionRevision)
+	require.False(test, freshSession.IsWriteable)
+}
+
+func TestSharingRevocationConcurrent(test *testing.T) {
+	service := NewService()
+	original := &utils.SessionUser{Version: utils.SessionVersion, IsShareable: true}
+	const workers = 8
+	const iterations = 100
+	sessions := make(chan *utils.SessionUser, workers*iterations)
+	start := make(chan struct{})
+	var pending sync.WaitGroup
+	for worker := 0; worker < workers; worker++ {
+		pending.Add(1)
+		go func() {
+			defer pending.Done()
+			<-start
+			for iteration := 0; iteration < iterations; iteration++ {
+				sharingCode := service.SharingCodeFromSession(original, time.Hour, true)
+				if sharingCode == nil {
+					test.Error("failed to generate sharing code")
+					return
+				}
+				if session := service.NewSessionFromSharingCode(*sharingCode); session != nil {
+					service.IsSessionValid(session)
+					sessions <- session
+				}
+			}
+		}()
+	}
+	pending.Add(1)
+	go func() {
+		defer pending.Done()
+		<-start
+		for iteration := 0; iteration < iterations; iteration++ {
+			service.ResetEncryptionKey()
+		}
+	}()
+	close(start)
+	pending.Wait()
+	close(sessions)
+	service.ResetEncryptionKey()
+	for session := range sessions {
+		require.False(test, service.IsSessionValid(session))
+	}
+	freshCode := service.SharingCodeFromSession(original, time.Hour, true)
+	require.NotNil(test, freshCode)
+	require.True(test, service.IsSessionValid(service.NewSessionFromSharingCode(*freshCode)))
 }

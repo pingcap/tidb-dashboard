@@ -33,6 +33,7 @@ type SessionUser struct {
 
 	// This field only exists for CodeAuth.
 	SharedSessionExpireAt time.Time `msgpack:"-"`
+	SharedSessionRevision string    `msgpack:"-" json:",omitempty"`
 
 	// Only the original SSO session needs the ID token for IdP logout; shared sessions use CodeAuth.
 	OIDCIDToken string `msgpack:"-" json:",omitempty"`

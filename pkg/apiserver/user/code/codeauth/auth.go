@@ -52,6 +52,6 @@ func (a *Authenticator) Authenticate(f user.AuthenticateForm) (*utils.SessionUse
 }
 
 func (a *Authenticator) ProcessSession(u *utils.SessionUser) bool {
-	return !time.Now().After(u.SharedSessionExpireAt) &&
+	return a.sharingCodeService.IsSessionValid(u) && !time.Now().After(u.SharedSessionExpireAt) &&
 		(u.SSOConfigRevision == "" || a.ssoService.IsSessionValid(u))
 }

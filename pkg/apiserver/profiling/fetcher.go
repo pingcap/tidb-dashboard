@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/fx"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
+	"github.com/pingcap/tidb-dashboard/pkg/httpc"
 	"github.com/pingcap/tidb-dashboard/pkg/pd"
 	"github.com/pingcap/tidb-dashboard/pkg/scheduling"
 	"github.com/pingcap/tidb-dashboard/pkg/ticdc"
@@ -52,44 +54,48 @@ type fetchers struct {
 }
 
 var newFetchers = fx.Provide(func(
-	tikvClient *tikv.Client,
+	lifecycle fx.Lifecycle,
+	httpClient *httpc.Client,
 	tidbClient *tidb.Client,
-	pdClient *pd.Client,
-	tiflashClient *tiflash.Client,
-	ticdcClient *ticdc.Client,
-	tiproxyClient *tiproxy.Client,
-	tsoClient *tso.Client,
-	schedulingClient *scheduling.Client,
 	config *config.Config,
 ) *fetchers {
+	return buildFetchers(lifecycle, httpClient, tidbClient, config)
+})
+
+func buildFetchers(lifecycle fx.Lifecycle, httpClient *httpc.Client, tidbClient *tidb.Client, config *config.Config) *fetchers {
+	profilingClient := httpClient.Clone()
+	profilingClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &fetchers{
 		tikv: &tikvFetcher{
-			client: tikvClient,
+			client: tikv.NewTiKVClient(lifecycle, profilingClient, config),
 		},
 		tiflash: &tiflashFetcher{
-			client: tiflashClient,
+			client: tiflash.NewTiFlashClient(lifecycle, profilingClient, config),
 		},
 		tidb: &tidbFetcher{
-			client: tidbClient,
+			client:     tidbClient,
+			httpClient: profilingClient,
 		},
 		pd: &pdFetcher{
-			client:              pdClient,
+			client:              pd.NewPDClient(lifecycle, profilingClient, config),
 			statusAPIHTTPScheme: config.GetClusterHTTPScheme(),
 		},
 		ticdc: &ticdcFecther{
-			client: ticdcClient,
+			client: ticdc.NewTiCDCClient(lifecycle, profilingClient, config),
 		},
 		tiproxy: &tiproxyFecther{
-			client: tiproxyClient,
+			client: tiproxy.NewTiProxyClient(lifecycle, profilingClient, config),
 		},
 		tso: &tsoFetcher{
-			client: tsoClient,
+			client: tso.NewTSOClient(lifecycle, profilingClient, config),
 		},
 		scheduling: &schedulingFetcher{
-			client: schedulingClient,
+			client: scheduling.NewSchedulingClient(lifecycle, profilingClient, config),
 		},
 	}
-})
+}
 
 type tikvFetcher struct {
 	client *tikv.Client
@@ -181,11 +187,12 @@ func (f *tiflashFetcher) fetch(op *fetchOptions) ([]byte, error) {
 }
 
 type tidbFetcher struct {
-	client *tidb.Client
+	client     *tidb.Client
+	httpClient *httpc.Client
 }
 
 func (f *tidbFetcher) fetch(op *fetchOptions) ([]byte, error) {
-	return f.client.WithEnforcedStatusAPIAddress(op.ip, op.port).WithStatusAPITimeout(maxProfilingTimeout).SendGetRequest(op.path)
+	return f.client.WithStatusAPIHTTPClient(f.httpClient).WithEnforcedStatusAPIAddress(op.ip, op.port).WithStatusAPITimeout(maxProfilingTimeout).SendGetRequest(op.path)
 }
 
 type pdFetcher struct {

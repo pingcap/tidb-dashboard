@@ -91,6 +91,11 @@ func (c Client) WithStatusAPITimeout(timeout time.Duration) *Client {
 	return &c
 }
 
+func (c Client) WithStatusAPIHTTPClient(httpClient *httpc.Client) *Client {
+	c.statusAPIHTTPClient = httpClient
+	return &c
+}
+
 func (c Client) WithStatusAPIAddress(host string, statusPort int) *Client {
 	c.statusAPIAddress = net.JoinHostPort(host, strconv.Itoa(statusPort))
 	return &c

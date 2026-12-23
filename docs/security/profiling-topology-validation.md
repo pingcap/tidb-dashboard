@@ -1,39 +1,52 @@
-# Manual profiling target validation
+# Diagnostic target validation
 
-Manual profiling start requests check the node kind, host, and profiling port
-against server-side topology before enqueueing a collection. The mapping follows
-the instance selector: TiDB, TiKV, TiFlash, TiCDC, and TiProxy use `status_port`;
-PD, TSO, and scheduling use `port`. PD uses each member's first client URL, as the
-topology API does. No additional health-state requirement is introduced.
+Manual profiling validation incorporates the target checks and lifecycle-safe
+request admission from commit `00a29170` (PR #2032). Profiling and log search share
+the topology lookup and validation implementation; log-search checks and
+profiling redirect restrictions extend that original change.
 
-An unknown target, including a successful lookup returning an empty list, is
-rejected with HTTP 400 and a message asking the caller to refresh the instance
-list. Existing collections are not cancelled by a rejected request. Scripts that
-previously supplied targets absent from the UI topology must use supported
-endpoints instead. A proxy endpoint represented in topology remains eligible.
+Manual profiling and log-search creation or retry validate each target's node
+kind, host, and diagnostic port against current server-side topology before
+enqueueing work. Successful discovery returning an empty topology or unknown
+targets, as well as invalid addresses or unsupported node kinds, is rejected with
+HTTP 400. Rejected requests do not change existing collections or persisted
+log-search task states.
 
-The whole request shares a two-second topology lookup budget across component
-kinds, with at most one lookup per requested kind. PD member discovery uses the
-members API without health or start-time queries. The deadline applies to PD HTTP
-and etcd requests; the shared clients' defaults are not changed.
+Profiling uses `status_port` for TiDB, TiKV, TiFlash, TiCDC, and TiProxy, and `port`
+for PD, TSO, and scheduling. Log search uses `status_port` for TiDB and TiProxy,
+and `port` for the other components. PD uses each member's first client URL, as
+the instance selector does. No additional health-state requirement is introduced.
 
-For compatibility, failed or timed-out lookups permit manual collection for that
-component kind and emit a warning through the existing logging system. The warning
-includes the user when available, remote address, kind, requested endpoints,
-timeout, and lookup error. A failed lookup does not disable checks of other kinds
-whose lookups succeeded. Invalid host syntax, ports, and node kinds remain rejected.
-Cancelling the caller's request aborts validation instead of using the fallback.
-Manual requests check the existing service lifecycle before admission and return
-HTTP 503 if the service is already stopping. A blocked admission wait also observes
-service cancellation. The queue is initialized synchronously and stays open when
-its consumer stops, avoiding initialization and send/close races. Topology lookup
-retains its caller context and two-second budget; admitted requests retain the
-existing five-second result wait. Background collection cancellation is unchanged.
+The whole validation request shares a two-second discovery budget, with at most
+one lookup per requested node kind. PD member discovery uses the members API
+without extra health or start-time queries. Cancellation aborts validation.
 
-This is best-effort hardening, not a complete SSRF boundary: persistent lookup
-failures leave affected targets unrestricted by topology. No cache, deployment-mode
-switch, proxy mapping, or external alerting integration is introduced.
+Failed or timed-out discovery permits targets of the affected node kind and emits
+a warning. Each failed kind is looked up and warned about at most once per
+request. Other kinds with successful lookups remain validated, including cached
+results after the discovery budget expires. Once the budget expires, kinds not
+yet looked up also use this fallback. Cancellation or expiry of the caller's
+request does not use the fallback.
 
-Automatic profiling, log search, existing profiling result queries and downloads,
-Prometheus queries, and HTTP redirect behavior are unchanged. HTTP redirect
-restrictions and heap-fetcher hardening remain separate work items.
+Warnings include the node kind, requested endpoints, discovery timeout, and
+lookup error. Manual profiling also includes the caller's user and remote
+address when available.
+
+Manual profiling requests check the service lifecycle before enqueueing and
+return HTTP 503 if it is stopping. A blocked admission wait observes service
+cancellation. The queue is initialized synchronously and stays open after its
+consumer stops, avoiding initialization and send/close races. Admitted requests
+retain the existing five-second result wait.
+
+This compatibility fallback is best-effort hardening, not a complete SSRF
+boundary: topology-based target restrictions are unavailable for affected kinds
+while discovery is failing. Profiling redirect restrictions remain in force.
+
+Profiling HTTP clients reject redirects, including the heap collector's manual
+symbol-URL redirect handling. Other clients retain their existing redirect
+behavior. Ordinary reverse proxies that forward requests without returning HTTP
+redirects are unaffected, provided their advertised endpoint is in topology.
+
+Existing log-search permissions, SQL/TiProxy connectivity, automatic profiling
+target selection, result downloads, and Prometheus queries are unchanged. No
+proxy mapping, deployment-mode switch, or new permission requirement is added.

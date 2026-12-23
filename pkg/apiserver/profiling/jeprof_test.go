@@ -4,12 +4,19 @@ package profiling
 
 import (
 	"bytes"
+	"context"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
@@ -42,5 +49,71 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 
 	if _, err := os.Stat(filepath.Join(dir, marker)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("profile URL was interpreted as shell input, stat error: %v", err)
+	}
+}
+
+func TestJeprofDoesNotFollowRedirects(t *testing.T) {
+	for _, tool := range []string{"perl", "curl", "c++filt"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			t.Skipf("%s is not installed", tool)
+		}
+	}
+	for _, redirectAt := range []string{"symbol get", "cmdline", "heap", "symbol post", "symbol head"} {
+		t.Run(redirectAt, func(t *testing.T) {
+			var redirectedRequests atomic.Int32
+			var redirectResponses atomic.Int32
+			var symbolPosts atomic.Int32
+			destination := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				redirectedRequests.Add(1)
+				_, _ = writer.Write([]byte("unexpected redirect target"))
+			}))
+			defer destination.Close()
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				var step, body string
+				switch request.URL.Path {
+				case "/pprof/symbol":
+					switch request.Method {
+					case http.MethodPost:
+						step, body = "symbol post", "0x1234 test_function\n"
+						symbolPosts.Add(1)
+					case http.MethodHead:
+						step = "symbol head"
+					default:
+						step, body = "symbol get", "num_symbols: 1\n"
+					}
+				case "/pprof/cmdline":
+					step, body = "cmdline", "test-program\n"
+				case "/pprof/heap":
+					step, body = "heap", "heap profile: 1: 8 [1: 8] @ heapprofile\n1: 8 [1: 8] @ 0x1234\n"
+				default:
+					t.Errorf("unexpected request: %s", request.URL.Path)
+					writer.WriteHeader(http.StatusNotFound)
+					return
+				}
+				if step == redirectAt {
+					redirectResponses.Add(1)
+					http.Redirect(writer, request, destination.URL, http.StatusFound)
+					return
+				}
+				_, _ = writer.Write([]byte(body))
+			}))
+			defer server.Close()
+			dir := t.TempDir()
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			command := exec.CommandContext(ctx, "perl", "/dev/stdin", "--raw", server.URL+"/pprof/heap")
+			command.Stdin = strings.NewReader(jeprof)
+			command.Env = append(os.Environ(), "URL_FETCHER=curl -s --fail --noproxy *", "JEPROF_TMPDIR="+dir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
+			output, err := command.CombinedOutput()
+			require.NoError(t, ctx.Err(), string(output))
+			require.Zero(t, redirectedRequests.Load(), string(output))
+			if redirectAt == "symbol head" {
+				require.NoError(t, err, string(output))
+				require.EqualValues(t, 1, symbolPosts.Load(), string(output))
+				require.Contains(t, string(output), "test_function")
+			} else {
+				require.EqualValues(t, 1, redirectResponses.Load(), string(output))
+			}
+		})
 	}
 }

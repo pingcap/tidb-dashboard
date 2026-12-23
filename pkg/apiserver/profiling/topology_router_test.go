@@ -40,12 +40,14 @@ func TestManualProfilingRejectsUnknownTargetBeforeEnqueue(t *testing.T) {
 
 func TestManualProfilingEnqueuesAfterTopologyLookup(t *testing.T) {
 	testCases := []struct {
-		name   string
-		status int
-		body   string
+		name       string
+		status     int
+		body       string
+		wantStatus int
 	}{
-		{name: "known target", status: http.StatusOK, body: `{"members":[{"client_urls":["http://pd.local:2379"]}]}`},
-		{name: "lookup failure", status: http.StatusServiceUnavailable, body: "unavailable"},
+		{name: "known target", status: http.StatusOK, body: `{"members":[{"client_urls":["http://pd.local:2379"]}]}`, wantStatus: http.StatusOK},
+		{name: "lookup failure", status: http.StatusServiceUnavailable, body: "unavailable", wantStatus: http.StatusOK},
+		{name: "empty topology", status: http.StatusOK, body: `{"members":[]}`, wantStatus: http.StatusBadRequest},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -75,8 +77,12 @@ func TestManualProfilingEnqueuesAfterTopologyLookup(t *testing.T) {
 			router.ServeHTTP(response, request)
 			cancel()
 			<-finished
-			require.Equal(t, http.StatusOK, response.Code)
-			require.Contains(t, response.Body.String(), `"id":42`)
+			require.Equal(t, testCase.wantStatus, response.Code)
+			if testCase.wantStatus == http.StatusOK {
+				require.Contains(t, response.Body.String(), `"id":42`)
+			} else {
+				require.Empty(t, service.sessionCh)
+			}
 		})
 	}
 }

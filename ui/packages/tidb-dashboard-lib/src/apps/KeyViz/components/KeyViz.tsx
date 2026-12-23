@@ -15,6 +15,10 @@ import './KeyViz.less'
 import { useChange } from '@lib/utils/useChange'
 import { isDistro } from '@lib/utils/distro'
 import { IKeyVizDataSource, KeyVizContext } from '../context'
+import {
+  getInitialDateRangeSeconds,
+  normalizeDateRangeOptions
+} from '../utils/dateRange'
 
 // const CACHE_EXPRIE_SECS = 10
 
@@ -79,13 +83,16 @@ let cache = new HeatmapCache()
 
 const KeyViz = () => {
   const ctx = useContext(KeyVizContext)
+  const dateRangeOptions = normalizeDateRangeOptions(ctx?.cfg?.dateRangeOptions)
 
   const [chartState, setChartState] = useState<ChartState>()
   const [getSelection, setSelection] = useGetSet<HeatmapRange | null>(null)
   const [isLoading, setLoading] = useState(true)
   const [autoRefreshSeconds, setAutoRefreshSeconds] = useState(0)
   const [getOnBrush, setOnBrush] = useGetSet(false)
-  const [getDateRange, setDateRange] = useGetSet(3600 * 6)
+  const [getDateRange, setDateRange] = useGetSet(
+    getInitialDateRangeSeconds(dateRangeOptions)
+  )
   const [getBrightLevel, setBrightLevel] = useGetSet(1)
   const [getMetricType, setMetricType] = useGetSet<DataTag>('written_bytes')
   const [config, setConfig] = useState<ConfigKeyVisualConfig | null>(null)
@@ -221,6 +228,7 @@ const KeyViz = () => {
         enabled={enabled}
         isLoading={isLoading}
         dateRange={getDateRange()}
+        dateRangeOptions={dateRangeOptions}
         metricType={getMetricType()}
         brightLevel={getBrightLevel()}
         onToggleBrush={onToggleBrush}

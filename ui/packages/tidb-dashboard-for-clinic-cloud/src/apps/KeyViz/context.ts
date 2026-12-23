@@ -32,6 +32,7 @@ class DataSource implements IKeyVizDataSource {
         startkey,
         endkey,
         starttime,
+        endtime,
         type
       },
       options

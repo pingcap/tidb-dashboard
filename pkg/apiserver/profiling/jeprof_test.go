@@ -26,14 +26,9 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-<<<<<<< HEAD
-	fetcherPath := filepath.Join(dir, "jeprof-test-fetcher")
-	//nolint:gosec // The test helper must be executable.
-	if err := os.WriteFile(fetcherPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
-=======
 	fetcherPath := filepath.Join(dir, "curl")
+	//nolint:gosec // The test helper must be executable.
 	if err := os.WriteFile(fetcherPath, []byte("#!/bin/sh\necho curl-invoked >&2\nexit 0\n"), 0o700); err != nil {
->>>>>>> 2a03236c3 (logsearch, profiling: validate diagnostic targets and reject redirects (#2034))
 		t.Fatal(err)
 	}
 
@@ -194,7 +189,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 				if testCase.demangler == "failed" {
 					// Emit a partial symbol map and then fail.
 					script := "#!/bin/sh\necho '0x1234 partial_symbol'\nexit 1\n"
-					require.NoError(t, os.WriteFile(filepath.Join(dir, "c++filt"), []byte(script), 0o700))
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "c++filt"), []byte(script), 0o700)) // #nosec G306 -- executable fixture in t.TempDir, accessible only to its owner.
 				}
 				command.Env = append(command.Env, "PATH="+dir)
 			}

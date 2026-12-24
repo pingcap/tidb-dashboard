@@ -14,6 +14,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/model"
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
@@ -120,17 +121,10 @@ func (s *Service) CreateTaskGroup(c *gin.Context) {
 		rest.Error(c, rest.ErrBadRequest.New("Expect at least 1 target"))
 		return
 	}
-<<<<<<< HEAD
-=======
-	if err := req.Request.Validate(); err != nil {
-		rest.Error(c, rest.ErrBadRequest.WrapWithNoMessage(err))
-		return
-	}
 	if err := s.validateTargets(c.Request.Context(), req.Targets); err != nil {
 		rest.Error(c, rest.ErrBadRequest.Wrap(err, "Log search targets could not be validated"))
 		return
 	}
->>>>>>> 2a03236c3 (logsearch, profiling: validate diagnostic targets and reject redirects (#2034))
 	stats := model.NewRequestTargetStatisticsFromArray(&req.Targets)
 	taskGroup := TaskGroupModel{
 		SearchRequest: &req.Request,

@@ -52,17 +52,24 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 	}
 }
 
-func TestJeprofDoesNotFollowRedirects(t *testing.T) {
+func requireJeprofTools(t *testing.T) {
+	t.Helper()
 	for _, tool := range []string{"perl", "curl", "mv"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
+}
+
+func TestJeprofDoesNotFollowRedirects(t *testing.T) {
+	requireJeprofTools(t)
 	for _, testCase := range []struct {
 		name       string
 		redirectAt string
 		status     int
 		demangler  string
+		fetcher    string
+		duplicate  bool
 	}{
 		{name: "symbol get", redirectAt: "symbol get"},
 		{name: "cmdline", redirectAt: "cmdline"},
@@ -73,7 +80,10 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		{name: "cmdline fetch failure", redirectAt: "cmdline", status: http.StatusServiceUnavailable},
 		{name: "heap fetch failure", redirectAt: "heap", status: http.StatusServiceUnavailable},
 		{name: "symbol post fetch failure", redirectAt: "symbol post", status: http.StatusServiceUnavailable},
+		{name: "explicit location", redirectAt: "heap", fetcher: "curl -s -L"},
+		{name: "symbol post without fail", redirectAt: "symbol post", status: http.StatusServiceUnavailable, fetcher: "curl -s"},
 		{name: "successful collection without symbol HEAD"},
+		{name: "duplicate targets in parallel", duplicate: true},
 		{name: "missing c++filt", demangler: "missing"},
 		{name: "failed c++filt", demangler: "failed"},
 	} {
@@ -88,6 +98,9 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			}))
 			defer destination.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.Header.Get("X-Jeprof-Config") != "" {
+					t.Error("curl loaded the user configuration")
+				}
 				var step, body string
 				switch request.URL.Path {
 				case "/pprof/symbol":
@@ -127,9 +140,21 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			dir := t.TempDir()
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			command := exec.CommandContext(ctx, "perl", "/dev/stdin", "--raw", server.URL+"/pprof/heap")
+			profileDir := t.TempDir()
+			url := server.URL + "/pprof/heap"
+			args := []string{"/dev/stdin", "--raw", url}
+			if testCase.duplicate {
+				args = []string{"/dev/stdin", "--text", url, url}
+			}
+			command := exec.CommandContext(ctx, "perl", args...)
 			command.Stdin = strings.NewReader(jeprof)
-			command.Env = append(os.Environ(), "URL_FETCHER=curl -s --fail --noproxy *", "JEPROF_TMPDIR="+dir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
+			config := "location\nheader = \"X-Jeprof-Config: loaded\"\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, ".curlrc"), []byte(config), 0o600))
+			fetcher := testCase.fetcher
+			if fetcher == "" {
+				fetcher = "curl -s --fail"
+			}
+			command.Env = append(os.Environ(), "URL_FETCHER="+fetcher+" --noproxy *", "JEPROF_TMPDIR="+profileDir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
 			if testCase.demangler != "" {
 				for _, tool := range []string{"curl", "mv"} {
 					path, err := exec.LookPath(tool)
@@ -151,6 +176,9 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			require.NoError(t, ctx.Err(), output)
 			require.Zero(t, redirectedRequests.Load(), output)
 			require.Zero(t, symbolHeads.Load(), output)
+			files, readErr := os.ReadDir(profileDir)
+			require.NoError(t, readErr)
+			require.Empty(t, files, output)
 			if testCase.redirectAt == "" {
 				require.NoError(t, err, output)
 				require.Zero(t, redirectResponses.Load(), output)
@@ -173,4 +201,76 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestJeprofConcurrentHeapCleanup(t *testing.T) {
+	requireJeprofTools(t)
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	started := make(chan struct{})
+	resume := make(chan struct{})
+	var heaps atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pprof/symbol":
+			if r.Method == http.MethodPost {
+				_, _ = w.Write([]byte("0x1234 test_function\n"))
+			} else {
+				_, _ = w.Write([]byte("num_symbols: 1\n"))
+			}
+		case "/pprof/cmdline":
+			_, _ = w.Write([]byte("test-program\n"))
+		case "/pprof/heap":
+			if heaps.Add(1) != 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			close(started)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return
+			}
+			_, _ = w.Write([]byte("heap profile: 1: 8 [1: 8] @ heapprofile\n1: 8 [1: 8] @ 0x1234\n"))
+		default:
+			t.Errorf("unexpected request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	collect := func() *exec.Cmd {
+		cmd := exec.CommandContext(ctx, "perl", "/dev/stdin", "--raw", server.URL+"/pprof/heap")
+		// Force both processes to collect the same target in the same second.
+		cmd.Stdin = strings.NewReader("BEGIN { *CORE::GLOBAL::time = sub () { 1234567890 } }\n" + jeprof)
+		cmd.Env = append(os.Environ(), "URL_FETCHER=curl -s --noproxy *", "JEPROF_TMPDIR="+dir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
+		return cmd
+	}
+	var stdout, stderr bytes.Buffer
+	first := collect()
+	first.Stdout, first.Stderr = &stdout, &stderr
+	require.NoError(t, first.Start())
+	done := make(chan error, 1)
+	go func() { done <- first.Wait() }()
+	select {
+	case <-started:
+	case err := <-done:
+		t.Fatalf("first collection exited before heap fetch: %v: %s", err, stderr.String())
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+
+	// Let the failed collection finish cleanup before the first one writes.
+	output, err := collect().CombinedOutput()
+	close(resume)
+	firstErr := <-done
+	require.NoError(t, ctx.Err())
+	require.Error(t, err)
+	require.Contains(t, string(output), "HTTP status 503")
+	require.NoError(t, firstErr, stderr.String())
+	require.Contains(t, stdout.String(), "test_function")
+	files, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	require.Empty(t, files)
 }

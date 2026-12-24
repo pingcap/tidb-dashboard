@@ -72,6 +72,7 @@ use strict;
 use warnings;
 use Getopt::Long;
 use Cwd;
+use File::Temp qw(tempdir);
 
 my $JEPROF_VERSION = "unknown";
 my $PPROF_VERSION = "2.0";
@@ -3326,7 +3327,10 @@ sub CheckedURLFetcher {
   my $headers;
   if ($fetcher[0] =~ m{(?:^|/)curl$}) {
     $headers = TempName($$, "headers");
-    push(@fetcher, "--dump-header", $headers);
+    # -q must be curl's first option to skip the default config. Override
+    # redirect options from URL_FETCHER after its arguments, including -L.
+    splice(@fetcher, 1, 0, "-q");
+    push(@fetcher, "--no-location", "--max-redirs", "0", "--dump-header", $headers);
   }
   return ($headers, @fetcher);
 }
@@ -3338,10 +3342,13 @@ sub CheckHTTPStatus {
       or error("Failed to read HTTP status from $url: $!\n");
   my $status;
   while (<$response_headers>) {
-    $status = $1 if m{^HTTP/\S+\s+(\d{3})\b};
+    next unless m{^HTTP/\S+\s+(\d{3})\b};
+    $status = $1;
+    # Never let a later response mask a redirect.
+    last if $status >= 300 && $status < 400;
   }
   close($response_headers);
-  unlink($headers);
+  delete $main::tempnames{$headers} if unlink($headers);
   error("Missing HTTP status from $url\n") unless defined($status);
   error("Failed to fetch $url: HTTP status $status\n")
       unless $status >= 200 && $status < 300;
@@ -3585,10 +3592,8 @@ sub MakeProfileBaseName {
 }
 
 sub FetchDynamicProfile {
-  my $binary_name = shift;
-  my $profile_name = shift;
-  my $fetch_name_only = shift;
-  my $encourage_patience = shift;
+  my ($position, $fetch_name_only, $encourage_patience) = @_;
+  my $profile_name = $main::pfile_args[$position];
 
   if (!IsProfileURL($profile_name)) {
     return $profile_name;
@@ -3599,7 +3604,8 @@ sub FetchDynamicProfile {
       $path = $PROFILE_PAGE;
     }
 
-    my $profile_file = MakeProfileBaseName($binary_name, $profile_name);
+    # A request may include the same target more than once.
+    my $profile_file = "$position." . MakeProfileBaseName($main::prog, $profile_name);
 
     my $url = "$baseURL$path";
     my $fetch_timeout = undef;
@@ -3629,22 +3635,25 @@ sub FetchDynamicProfile {
       }
     }
 
-    my $profile_dir = $ENV{"JEPROF_TMPDIR"} || ($ENV{HOME} . "/jeprof");
-    if (! -d $profile_dir) {
-      mkdir($profile_dir)
-          || die("Unable to create profile directory $profile_dir: $!\n");
+    # Create one private directory before forking. File::Temp removes it
+    # only in the creating process, after the parent has read the results.
+    if (!defined($main::profile_dir)) {
+      my $base = $ENV{"JEPROF_TMPDIR"} || ($ENV{HOME} . "/jeprof");
+      -d $base || mkdir($base) || -d $base
+          || die("Unable to create profile directory $base: $!\n");
+      $main::profile_dir = tempdir("jeprof-XXXXXXXX", DIR => $base, CLEANUP => 1);
     }
-    my $tmp_profile = "$profile_dir/.tmp.$profile_file";
-    my $real_profile = "$profile_dir/$profile_file";
+    my $real_profile = "$main::profile_dir/$profile_file";
 
     if ($fetch_name_only > 0) {
       return $real_profile;
     }
 
     my ($headers, @fetcher) = CheckedURLFetcher(AddFetchTimeout($fetch_timeout, @URL_FETCHER));
-    $main::tempnames{$tmp_profile} = 1;
+    my $tmp_profile = "$main::profile_dir/.tmp.$position";
     open(my $profile_out, ">", $tmp_profile)
         or error("Unable to open profile file: $!\n");
+    $main::tempnames{$tmp_profile} = 1;
     binmode($profile_out);
     open(my $profile_fetcher, "-|", @fetcher, $url)
         or error("Failed to start profile fetcher: $!\n");
@@ -3688,7 +3697,7 @@ sub FetchDynamicProfiles {
   my $levels = log($items) / log(2);
 
   if ($items == 1) {
-    $main::profile_files[0] = FetchDynamicProfile($main::prog, $main::pfile_args[0], 0, 1);
+    $main::profile_files[0] = FetchDynamicProfile(0, 0, 1);
   } else {
     # math rounding issues
     if ((2 ** $levels) < $items) {
@@ -3696,7 +3705,7 @@ sub FetchDynamicProfiles {
     }
     my $count = scalar(@main::pfile_args);
     for (my $i = 0; $i < $count; $i++) {
-      $main::profile_files[$i] = FetchDynamicProfile($main::prog, $main::pfile_args[$i], 1, 0);
+      $main::profile_files[$i] = FetchDynamicProfile($i, 1, 0);
     }
     print STDERR "Fetching $count profiles, Be patient...\n";
     FetchDynamicProfilesRecurse($levels, 0, 0);
@@ -3731,7 +3740,7 @@ sub TryCollectProfile {
 
   if ($level >= ($maxlevel - 1)) {
     if ($position < scalar(@main::pfile_args)) {
-      FetchDynamicProfile($main::prog, $main::pfile_args[$position], 0, 0);
+      FetchDynamicProfile($position, 0, 0);
     }
   } else {
     FetchDynamicProfilesRecurse($maxlevel, $level+1, $position);
@@ -5370,14 +5379,6 @@ sub ShellEscape {
 sub cleanup {
   unlink($main::tmpfile_sym);
   unlink(keys %main::tempnames);
-
-  if ((scalar(@main::profile_files) > 0) &&
-      defined($main::collected_profile)) {
-    my @profiles = split(" \\\n    ", $main::collected_profile);
-    foreach my $profile (@profiles) {
-      unlink($profile);
-    }
-  }
 }
 
 sub sighandler {

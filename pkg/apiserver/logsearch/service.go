@@ -242,6 +242,14 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return
 	}
 
+	// A second retry could fail and restore Finished/Error while the first
+	// request is validating its snapshot. Reject it instead of queuing it.
+	if _, busy := s.scheduler.retryingTaskGroups.LoadOrStore(taskGroupID, struct{}{}); busy {
+		rest.Error(c, rest.ErrBadRequest.New("Retry already in progress"))
+		return
+	}
+	defer s.scheduler.retryingTaskGroups.Delete(taskGroupID)
+
 	// Currently we can only retry finished task group.
 	taskGroup := TaskGroupModel{}
 	if err := s.db.Where("id = ? AND state = ?", taskGroupID, TaskGroupStateFinished).First(&taskGroup).Error; err != nil {
@@ -274,6 +282,12 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return
 	}
 
+	// SyncRun saves Finished before the scheduler releases its slot.
+	group := s.scheduler.tryReserve(&taskGroup)
+	if group == nil {
+		rest.Error(c, rest.ErrBadRequest.New("Task group is still finishing; refresh and retry"))
+		return
+	}
 	err = s.db.WithContext(c.Request.Context()).Transaction(func(transaction *gorm.DB) error {
 		result := transaction.Model(&TaskGroupModel{}).
 			Where("id = ? AND state = ?", taskGroup.ID, TaskGroupStateFinished).
@@ -298,6 +312,7 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return nil
 	})
 	if err != nil {
+		s.scheduler.runningTaskGroups.Delete(taskGroup.ID)
 		rest.Error(c, err)
 		return
 	}
@@ -307,9 +322,7 @@ func (s *Service) RetryTask(c *gin.Context) {
 		task.State = TaskStateRunning
 	}
 
-	if !s.scheduler.AsyncStart(&taskGroup, tasks) {
-		log.Error("Failed to retry task group", zap.Uint("task_group_id", taskGroup.ID))
-	}
+	s.scheduler.startReserved(group, tasks)
 	c.JSON(http.StatusOK, rest.EmptyResponse{})
 }
 

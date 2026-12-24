@@ -151,6 +151,11 @@ func (s *Service) serviceLoop(ctx context.Context) {
 
 func (s *Service) handleRequest(ctx context.Context, session *StartRequestSession, dc *config.DynamicConfig) {
 	defer close(session.ch)
+	if dc == nil {
+		session.err = ErrIgnoredRequest.New("profiling configuration is not ready; retry when it is available").
+			WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable))
+		return
+	}
 	if dc.Profiling.AutoCollectionDurationSecs > 0 {
 		session.err = ErrIgnoredRequest.New("automatic collection is enabled")
 		log.Warn("request is ignored", zap.Error(session.err))

@@ -3525,12 +3525,19 @@ sub FetchSymbols {
     system($command_line . " > " . ShellEscape($symbol_file)) == 0
         or error("Failed to fetch symbols from $url\n");
     CheckHTTPStatus($headers, $url);
-    # We use c++filt in case $SYMBOL_PAGE gives us mangled symbols.
+    # Demangling is optional. Keep the checked response if c++filt is
+    # missing or exits unsuccessfully, discarding any partial output.
     my $escaped_cppfilt = ShellEscape($obj_tool_map{"c++filt"});
-    open(SYMBOL, "$escaped_cppfilt < " . ShellEscape($symbol_file) . " |")
-        or error("Failed to demangle symbols from $url\n");
-    $symbol_map = ReadSymbols(*SYMBOL{IO});
-    close(SYMBOL) or error("Failed to demangle symbols from $url\n");
+    if (open(my $symbols, "$escaped_cppfilt < " . ShellEscape($symbol_file) . " |")) {
+      my $demangled = ReadSymbols($symbols);
+      $symbol_map = $demangled if close($symbols);
+    }
+    if (!defined($symbol_map)) {
+      open(my $raw_symbols, "<", $symbol_file)
+          or error("Failed to read symbols from $url: $!\n");
+      $symbol_map = ReadSymbols($raw_symbols);
+      close($raw_symbols);
+    }
     unlink($symbol_file);
   }
 

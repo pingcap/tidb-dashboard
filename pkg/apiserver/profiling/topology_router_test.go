@@ -87,6 +87,37 @@ func TestManualProfilingEnqueuesAfterTopologyLookup(t *testing.T) {
 	}
 }
 
+func TestManualProfilingBeforeFirstConfig(t *testing.T) {
+	service := newProfilingTopologyService(t, func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte(`{"members":[{"client_urls":["http://pd.local:2379"]}]}`))
+	})
+	service.params.ConfigManager = &config.DynamicConfigManager{}
+	service.sessionCh = make(chan *StartRequestSession, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	service.lifecycleCtx = ctx
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		service.serviceLoop(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-loopDone
+	}()
+
+	// The loop must stay alive after rejecting a request without configuration.
+	for range 2 {
+		finished, response := serveManualProfilingRequest(service, ctx)
+		select {
+		case <-finished:
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), "configuration is not ready")
+		case <-time.After(Timeout):
+			t.Fatal("request was not notified while awaiting the first configuration")
+		}
+	}
+}
+
 func TestManualProfilingRejectsAdmissionAfterServiceStops(t *testing.T) {
 	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
 		t.Run(http.StatusText(status), func(t *testing.T) {

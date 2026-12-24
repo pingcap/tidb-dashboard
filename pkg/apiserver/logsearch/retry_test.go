@@ -28,10 +28,14 @@ import (
 
 type retryDiagnostics struct {
 	searches atomic.Int32
+	fail     atomic.Bool
 }
 
 func (server *retryDiagnostics) SearchLog(_ *diagnosticspb.SearchLogRequest, stream diagnosticspb.Diagnostics_SearchLogServer) error {
 	searchNumber := server.searches.Add(1)
+	if server.fail.Load() {
+		return fmt.Errorf("diagnostics unavailable")
+	}
 	return stream.Send(&diagnosticspb.SearchLogResponse{Messages: []*diagnosticspb.LogMessage{{Message: fmt.Sprintf("run %d", searchNumber)}}})
 }
 
@@ -166,25 +170,78 @@ func TestLogSearchRetryDoesNotResurrectDeletedTasks(t *testing.T) {
 	require.Zero(t, fixture.diagnostics.searches.Load())
 }
 
-func TestLogSearchRetryDoesNotRestartCompletedTasks(t *testing.T) {
+func TestLogSearchRejectsOverlappingRetries(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("fail=%t", fail), func(t *testing.T) {
+			fixture := newLogSearchRetryFixture(t)
+			fixture.diagnostics.fail.Store(fail)
+			first := fixture.startRetry()
+			fixture.waitForRetrySnapshot(t)
+			select {
+			case response := <-fixture.startRetry():
+				require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+				require.Zero(t, fixture.topologyRequests.Load())
+			case <-time.After(time.Second):
+				t.Fatal("overlapping retry waited for the first request")
+			}
+			fixture.releaseValidation()
+			require.Equal(t, http.StatusOK, (<-first).Code)
+			fixture.waitForIdle(t)
+			require.EqualValues(t, 1, fixture.diagnostics.searches.Load())
+
+			// A later explicit retry may run only if the first attempt failed.
+			fixture.diagnostics.fail.Store(false)
+			require.Equal(t, http.StatusOK, (<-fixture.startRetry()).Code)
+			fixture.waitForIdle(t)
+			wantSearches := 1
+			if fail {
+				wantSearches++
+			}
+			require.EqualValues(t, wantSearches, fixture.diagnostics.searches.Load())
+			var task TaskModel
+			require.NoError(t, fixture.service.db.First(&task, fixture.task.ID).Error)
+			require.Equal(t, TaskStateFinished, task.State)
+			var group TaskGroupModel
+			require.NoError(t, fixture.service.db.First(&group, fixture.group.ID).Error)
+			require.Equal(t, TaskGroupStateFinished, group.State)
+		})
+	}
+}
+
+func TestLogSearchRetryWhileSchedulerFinishes(t *testing.T) {
 	fixture := newLogSearchRetryFixture(t)
-	responses := fixture.startRetry()
-	fixture.waitForRetrySnapshot(t)
-	secondResponse := <-fixture.startRetry()
-	require.Equal(t, http.StatusOK, secondResponse.Code)
-	fixture.waitForIdle(t)
-	var completed TaskModel
-	require.NoError(t, fixture.service.db.First(&completed, fixture.task.ID).Error)
-	require.Equal(t, TaskStateFinished, completed.State)
+	fixture.diagnostics.fail.Store(true)
 	fixture.releaseValidation()
-	response := <-responses
+
+	// Hold SyncRun after the final commit, before the scheduler removes the group.
+	finished := make(chan struct{})
+	release := make(chan struct{})
+	defer close(release)
+	require.NoError(t, fixture.service.db.Callback().Update().After("gorm:commit_or_rollback_transaction").Register("test:pause_finished_group", func(tx *gorm.DB) {
+		group, ok := tx.Statement.Dest.(*TaskGroupModel)
+		if ok && group.State == TaskGroupStateFinished {
+			close(finished)
+			<-release
+		}
+	}))
+	require.Equal(t, http.StatusOK, (<-fixture.startRetry()).Code)
+	select {
+	case <-finished:
+	case <-time.After(5 * time.Second):
+		t.Fatal("task group did not finish")
+	}
+
+	response := <-fixture.startRetry()
 	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
-	var current TaskModel
-	require.NoError(t, fixture.service.db.First(&current, fixture.task.ID).Error)
-	require.Equal(t, completed, current)
+	require.Contains(t, response.Body.String(), "still finishing")
 	var group TaskGroupModel
 	require.NoError(t, fixture.service.db.First(&group, fixture.group.ID).Error)
 	require.Equal(t, TaskGroupStateFinished, group.State)
+	var task TaskModel
+	require.NoError(t, fixture.service.db.First(&task, fixture.task.ID).Error)
+	require.Equal(t, TaskStateError, task.State)
+	require.NotNil(t, task.Error)
+	require.Contains(t, *task.Error, "diagnostics unavailable")
 	require.EqualValues(t, 1, fixture.diagnostics.searches.Load())
 }
 
@@ -236,6 +293,12 @@ func TestLogSearchRetryRollsBackOnWriteFailure(t *testing.T) {
 				require.Equal(t, "previous failure", *task.Error)
 			}
 			require.Zero(t, fixture.diagnostics.searches.Load())
+
+			// Rollback must release both the retry guard and the scheduler slot.
+			require.NoError(t, fixture.service.db.Exec("DROP TRIGGER fail_retry").Error)
+			require.Equal(t, http.StatusOK, (<-fixture.startRetry()).Code)
+			fixture.waitForIdle(t)
+			require.EqualValues(t, 2, fixture.diagnostics.searches.Load())
 		})
 	}
 }

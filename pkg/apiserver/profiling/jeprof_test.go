@@ -54,7 +54,7 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 }
 
 func TestJeprofDoesNotFollowRedirects(t *testing.T) {
-	for _, tool := range []string{"perl", "curl", "c++filt"} {
+	for _, tool := range []string{"perl", "curl", "mv"} {
 		if _, err := exec.LookPath(tool); err != nil {
 			t.Skipf("%s is not installed", tool)
 		}
@@ -63,6 +63,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		name       string
 		redirectAt string
 		status     int
+		demangler  string
 	}{
 		{name: "symbol get", redirectAt: "symbol get"},
 		{name: "cmdline", redirectAt: "cmdline"},
@@ -74,6 +75,8 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		{name: "heap fetch failure", redirectAt: "heap", status: http.StatusServiceUnavailable},
 		{name: "symbol post fetch failure", redirectAt: "symbol post", status: http.StatusServiceUnavailable},
 		{name: "successful collection without symbol HEAD"},
+		{name: "missing c++filt", demangler: "missing"},
+		{name: "failed c++filt", demangler: "failed"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			var redirectedRequests atomic.Int32
@@ -128,6 +131,19 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			command := exec.CommandContext(ctx, "perl", "/dev/stdin", "--raw", server.URL+"/pprof/heap")
 			command.Stdin = strings.NewReader(jeprof)
 			command.Env = append(os.Environ(), "URL_FETCHER=curl -s --fail --noproxy *", "JEPROF_TMPDIR="+dir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
+			if testCase.demangler != "" {
+				for _, tool := range []string{"curl", "mv"} {
+					path, err := exec.LookPath(tool)
+					require.NoError(t, err)
+					require.NoError(t, os.Symlink(path, filepath.Join(dir, tool)))
+				}
+				if testCase.demangler == "failed" {
+					// Emit a partial symbol map and then fail.
+					script := "#!/bin/sh\necho '0x1234 partial_symbol'\nexit 1\n"
+					require.NoError(t, os.WriteFile(filepath.Join(dir, "c++filt"), []byte(script), 0o700)) // #nosec G306 -- executable fixture in t.TempDir, accessible only to its owner.
+				}
+				command.Env = append(command.Env, "PATH="+dir)
+			}
 			var stdout, stderr bytes.Buffer
 			command.Stdout = &stdout
 			command.Stderr = &stderr
@@ -140,7 +156,8 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 				require.NoError(t, err, output)
 				require.Zero(t, redirectResponses.Load(), output)
 				require.EqualValues(t, 1, symbolPosts.Load(), output)
-				require.Contains(t, output, "test_function")
+				require.Contains(t, stdout.String(), "test_function")
+				require.NotContains(t, stdout.String(), "partial_symbol")
 			} else {
 				require.Error(t, err, output)
 				require.EqualValues(t, 1, redirectResponses.Load(), output)

@@ -49,8 +49,15 @@ boundary: topology-based target restrictions are unavailable for affected kinds
 while discovery is failing. Profiling redirect restrictions remain in force.
 
 Profiling HTTP clients reject redirects. The heap collector requires successful
-HTTP responses. If the optional local `c++filt` tool is missing or fails, it
-uses the downloaded symbols directly. Other clients retain their existing redirect
+HTTP responses. For remote TiKV and TiFlash heap profiles, jeprof reads
+`.curlrc` and accepts a direct curl command in `URL_FETCHER` (for example,
+`curl -s --max-time 30` or `/usr/bin/curl -s`). Redirect settings are overridden.
+Wrappers and other download tools are rejected before fetching. For TiKV with
+cluster TLS, Dashboard supplies its own curl command as before. Local profile
+rendering ignores `URL_FETCHER`.
+
+If the optional local `c++filt` tool is missing or fails, jeprof uses the
+downloaded symbols directly. Other clients retain their existing redirect
 behavior. Ordinary reverse proxies that forward requests without returning HTTP
 redirects are unaffected, provided their advertised endpoint is in topology.
 

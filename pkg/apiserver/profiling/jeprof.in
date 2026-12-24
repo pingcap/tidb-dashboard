@@ -246,7 +246,7 @@ Miscellaneous:
 Environment Variables:
    JEPROF_TMPDIR        Profiles directory. Defaults to \$HOME/jeprof
    JEPROF_TOOLS         Prefix for object tools pathnames
-   URL_FETCHER          Command to fetch remote profiles
+   URL_FETCHER          Direct curl command for remote profiles (e.g. curl -s --max-time 30)
 
 Examples:
 
@@ -527,19 +527,6 @@ sub Init() {
   $main::prog = "";
   @main::pfile_args = ();
 
-  my $cluster_tls = defined($tls_ca) || defined($tls_cert) || defined($tls_key);
-  if ($ENV{URL_FETCHER}) {
-    my @configured = split(' ', $ENV{URL_FETCHER});
-    # Only curl can receive the cluster TLS options below.
-    @URL_FETCHER = @configured if !$cluster_tls || IsCurlFetcher(@configured);
-  }
-  # Keep cluster TLS paths as individual curl arguments, including spaces.
-  if ($cluster_tls) {
-    push(@URL_FETCHER, "--cacert", $tls_ca) if defined($tls_ca);
-    push(@URL_FETCHER, "--cert", $tls_cert) if defined($tls_cert);
-    push(@URL_FETCHER, "--key", $tls_key) if defined($tls_key);
-  }
-
   # Remote profiling without a binary (using $SYMBOL_PAGE instead)
   if (@ARGV > 0) {
     if (IsProfileURL($ARGV[0])) {
@@ -580,6 +567,19 @@ sub Init() {
       unshift(@main::pfile_args, $farg);
     }
   }
+
+  # Local profile rendering does not need a download command.
+  if (length($ENV{URL_FETCHER}) && grep { !-f $_ } @main::pfile_args) {
+    @URL_FETCHER = split(' ', $ENV{URL_FETCHER});
+    error("URL_FETCHER must invoke curl directly (e.g. curl -s --max-time 30)\n")
+        unless @URL_FETCHER && $URL_FETCHER[0] =~ m{(?:^|/)curl\z};
+  }
+  # Keep cluster TLS paths as individual arguments, including spaces.
+  push(@URL_FETCHER, "--cacert", $tls_ca) if defined($tls_ca);
+  push(@URL_FETCHER, "--cert", $tls_cert) if defined($tls_cert);
+  push(@URL_FETCHER, "--key", $tls_key) if defined($tls_key);
+  # Override redirects after .curlrc and URL_FETCHER, preserving other settings.
+  push(@URL_FETCHER, "--no-location", "--max-redirs", "0");
 
   if ($main::use_symbol_page) {
     unless (IsProfileURL($main::pfile_args[0])) {
@@ -3334,25 +3334,16 @@ sub AddEntries {
 
 ##### Code to profile a server dynamically #####
 
-sub IsCurlFetcher {
-  return defined($_[0]) && $_[0] =~ m{(?:^|/)curl$};
-}
-
 sub CheckedURLFetcher {
-  my @fetcher = @_;
-  my $headers;
-  if (IsCurlFetcher(@fetcher)) {
-    $headers = TempName($$, "headers");
-    # Override redirect settings from .curlrc and URL_FETCHER last,
-    # preserving other options such as timeouts and proxy settings.
-    push(@fetcher, "--no-location", "--max-redirs", "0", "--dump-header", $headers);
-  }
+  my ($timeout) = @_;
+  my $headers = TempName($$, "headers");
+  my @fetcher = (@URL_FETCHER, "--dump-header", $headers);
+  push(@fetcher, "--max-time", sprintf("%d", $timeout)) if defined($timeout);
   return ($headers, @fetcher);
 }
 
 sub CheckHTTPStatus {
   my ($headers, $url) = @_;
-  return unless defined($headers);
   open(my $response_headers, "<", $headers)
       or error("Failed to read HTTP status from $url: $!\n");
   my $status;
@@ -3371,7 +3362,7 @@ sub CheckHTTPStatus {
 
 sub CheckSymbolPage {
   my $url = SymbolPageURL();
-  my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
+  my ($headers, @fetcher) = CheckedURLFetcher();
   my $command = ShellEscape(@fetcher, $url);
   open(SYMBOL, "$command |") or error($command);
   my $line = <SYMBOL>;
@@ -3428,7 +3419,7 @@ sub SymbolPageURL {
 sub FetchProgramName() {
   my ($hostport, $baseURL, $path) = ParseProfileURL($main::pfile_args[0]);
   my $url = "$baseURL$PROGRAM_NAME_PAGE";
-  my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
+  my ($headers, @fetcher) = CheckedURLFetcher();
   my $command_line = ShellEscape(@fetcher, $url);
   open(CMDLINE, "$command_line |") or error($command_line);
   my $cmdline = <CMDLINE>;
@@ -3439,20 +3430,6 @@ sub FetchProgramName() {
   $cmdline =~ s/\x00.+//;  # Remove argv[1] and latters.
   $cmdline =~ s!\n!!g;  # Remove LFs.
   return $cmdline;
-}
-
-# Add a timeout flat to URL_FETCHER.  Returns a new list.
-sub AddFetchTimeout {
-  my $timeout = shift;
-  my @fetcher = @_;
-  if (defined($timeout)) {
-    if (join(" ", @fetcher) =~ m/\bcurl -s/) {
-      push(@fetcher, "--max-time", sprintf("%d", $timeout));
-    } elsif (join(" ", @fetcher) =~ m/\brpcget\b/) {
-      push(@fetcher, sprintf("--deadline=%d", $timeout));
-    }
-  }
-  return @fetcher;
 }
 
 # Reads a symbol map from the file handle name given as $1, returning
@@ -3530,19 +3507,9 @@ sub FetchSymbols {
     print POSTFILE $post_data;
     close(POSTFILE);
 
-    my $url = SymbolPageURL();
-
-    my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
-    my $command_line;
-    if (IsCurlFetcher(@URL_FETCHER)) {
-      $url = AppendSymbolFilterParams($url);
-      $command_line = ShellEscape(@fetcher, "-d", "\@$main::tmpfile_sym",
-                                  $url);
-    } else {
-      $url = AppendSymbolFilterParams($url);
-      $command_line = (ShellEscape(@fetcher, "--post", $url)
-                       . " < " . ShellEscape($main::tmpfile_sym));
-    }
+    my $url = AppendSymbolFilterParams(SymbolPageURL());
+    my ($headers, @fetcher) = CheckedURLFetcher();
+    my $command_line = ShellEscape(@fetcher, "-d", "\@$main::tmpfile_sym", $url);
     my $symbol_file = TempName($$, "symbols");
     system($command_line . " > " . ShellEscape($symbol_file)) == 0
         or error("Failed to fetch symbols from $url\n");
@@ -3607,8 +3574,10 @@ sub MakeProfileBaseName {
 }
 
 sub FetchDynamicProfile {
-  my ($position, $fetch_name_only, $encourage_patience) = @_;
-  my $profile_name = $main::pfile_args[$position];
+  my $binary_name = shift;
+  my $profile_name = shift;
+  my $fetch_name_only = shift;
+  my $encourage_patience = shift;
 
   if (!IsProfileURL($profile_name)) {
     return $profile_name;
@@ -3619,8 +3588,7 @@ sub FetchDynamicProfile {
       $path = $PROFILE_PAGE;
     }
 
-    # A request may include the same target more than once.
-    my $profile_file = "$position." . MakeProfileBaseName($main::prog, $profile_name);
+    my $profile_file = MakeProfileBaseName($binary_name, $profile_name);
 
     my $url = "$baseURL$path";
     my $fetch_timeout = undef;
@@ -3664,8 +3632,8 @@ sub FetchDynamicProfile {
       return $real_profile;
     }
 
-    my ($headers, @fetcher) = CheckedURLFetcher(AddFetchTimeout($fetch_timeout, @URL_FETCHER));
-    my $tmp_profile = "$main::profile_dir/.tmp.$position";
+    my ($headers, @fetcher) = CheckedURLFetcher($fetch_timeout);
+    my $tmp_profile = "$main::profile_dir/.tmp.$$";
     open(my $profile_out, ">", $tmp_profile)
         or error("Unable to open profile file: $!\n");
     $main::tempnames{$tmp_profile} = 1;
@@ -3712,7 +3680,7 @@ sub FetchDynamicProfiles {
   my $levels = log($items) / log(2);
 
   if ($items == 1) {
-    $main::profile_files[0] = FetchDynamicProfile(0, 0, 1);
+    $main::profile_files[0] = FetchDynamicProfile($main::prog, $main::pfile_args[0], 0, 1);
   } else {
     # math rounding issues
     if ((2 ** $levels) < $items) {
@@ -3720,7 +3688,8 @@ sub FetchDynamicProfiles {
     }
     my $count = scalar(@main::pfile_args);
     for (my $i = 0; $i < $count; $i++) {
-      $main::profile_files[$i] = FetchDynamicProfile($i, 1, 0);
+      # Give repeated URLs distinct output names before forking.
+      $main::profile_files[$i] = FetchDynamicProfile("$main::prog.$i", $main::pfile_args[$i], 1, 0);
     }
     print STDERR "Fetching $count profiles, Be patient...\n";
     FetchDynamicProfilesRecurse($levels, 0, 0);
@@ -3755,7 +3724,7 @@ sub TryCollectProfile {
 
   if ($level >= ($maxlevel - 1)) {
     if ($position < scalar(@main::pfile_args)) {
-      FetchDynamicProfile($position, 0, 0);
+      FetchDynamicProfile("$main::prog.$position", $main::pfile_args[$position], 0, 0);
     }
   } else {
     FetchDynamicProfilesRecurse($maxlevel, $level+1, $position);

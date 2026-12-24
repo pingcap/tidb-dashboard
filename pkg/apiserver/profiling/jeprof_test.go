@@ -26,9 +26,9 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 	}
 
 	dir := t.TempDir()
-	fetcherPath := filepath.Join(dir, "jeprof-test-fetcher")
+	fetcherPath := filepath.Join(dir, "curl")
 	//nolint:gosec // The test helper must be executable.
-	if err := os.WriteFile(fetcherPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := os.WriteFile(fetcherPath, []byte("#!/bin/sh\necho curl-invoked >&2\nexit 0\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 
@@ -40,13 +40,14 @@ func TestJeprofDoesNotInterpretProfileURLAsShell(t *testing.T) {
 	cmd.Dir = dir
 	cmd.Stdin = strings.NewReader(jeprof)
 	cmd.Stdout = &bytes.Buffer{}
-	cmd.Stderr = &bytes.Buffer{}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	cmd.Env = append(os.Environ(),
-		"URL_FETCHER=jeprof-test-fetcher",
+		"URL_FETCHER="+fetcherPath, "LC_ALL=C", "LANG=C", "LC_CTYPE=C",
 		"JEPROF_TMPDIR="+dir,
-		"PATH="+dir+string(os.PathListSeparator)+os.Getenv("PATH"),
 	)
 	_ = cmd.Run()
+	require.Contains(t, stderr.String(), "curl-invoked")
 
 	if _, err := os.Stat(filepath.Join(dir, marker)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("profile URL was interpreted as shell input, stat error: %v", err)
@@ -62,6 +63,27 @@ func requireJeprofTools(t *testing.T) {
 	}
 }
 
+func TestJeprofRejectsUnsupportedFetcherBeforeRequest(t *testing.T) {
+	requireJeprofTools(t)
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer server.Close()
+
+	for _, tlsArgs := range [][]string{nil, {"--tls-ca=cluster.pem"}} {
+		args := append([]string{"/dev/stdin", "--raw"}, tlsArgs...)
+		cmd := exec.Command("perl", append(args, server.URL+"/pprof/heap")...)
+		cmd.Stdin = strings.NewReader(jeprof)
+		cmd.Env = append(os.Environ(), "URL_FETCHER=env curl -s", "CURL_HOME="+t.TempDir(), "no_proxy=*", "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
+		output, err := cmd.CombinedOutput()
+		require.Error(t, err)
+		require.Contains(t, string(output), "URL_FETCHER must invoke curl directly")
+		require.Zero(t, requests.Load())
+	}
+}
+
 func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 	requireJeprofTools(t)
 	for _, testCase := range []struct {
@@ -71,6 +93,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		demangler  string
 		fetcher    string
 		duplicate  bool
+		checkView  bool
 	}{
 		{name: "symbol get", redirectAt: "symbol get"},
 		{name: "cmdline", redirectAt: "cmdline"},
@@ -83,7 +106,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		{name: "symbol post fetch failure", redirectAt: "symbol post", status: http.StatusServiceUnavailable},
 		{name: "explicit location", redirectAt: "heap", fetcher: "curl -s -L"},
 		{name: "symbol post without fail", redirectAt: "symbol post", status: http.StatusServiceUnavailable, fetcher: "curl -s"},
-		{name: "successful collection without symbol HEAD"},
+		{name: "successful collection without symbol HEAD", checkView: true},
 		{name: "duplicate targets in parallel", duplicate: true},
 		{name: "missing c++filt", demangler: "missing"},
 		{name: "failed c++filt", demangler: "failed"},
@@ -187,6 +210,19 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 				require.EqualValues(t, 1, symbolPosts.Load(), output)
 				require.Contains(t, stdout.String(), "test_function")
 				require.NotContains(t, stdout.String(), "partial_symbol")
+				if testCase.checkView {
+					// Viewing a downloaded profile does not use a remote fetcher.
+					profile := filepath.Join(dir, "heap.prof")
+					require.NoError(t, os.WriteFile(profile, stdout.Bytes(), 0o600))
+					for _, format := range []string{"--collapsed", "--dot"} {
+						view := exec.CommandContext(ctx, "perl", "/dev/stdin", format, profile)
+						view.Stdin = strings.NewReader(jeprof)
+						view.Env = append(command.Environ(), "URL_FETCHER=env curl -s")
+						data, err := view.Output()
+						require.NoError(t, err)
+						require.Contains(t, string(data), "test_function")
+					}
+				}
 			} else {
 				require.Error(t, err, output)
 				require.EqualValues(t, 1, redirectResponses.Load(), output)

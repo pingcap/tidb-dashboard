@@ -972,3 +972,46 @@ describe('SQL statements list page', () => {
     })
   })
 })
+
+describe('Statement backend detection', () => {
+  for (const statusCode of [404, 200]) {
+    it(`uses the selected range while waiting for a late ${statusCode} probe`, () => {
+      cy.login('root')
+      const api = Cypress.env('apiBasePath')
+      cy.intercept('GET', `${api}statements/config*`, {
+        body: { enable: true, refresh_interval: 1800 }
+      })
+      cy.intercept('GET', `${api}statements/time_ranges*`, {
+        delay: 10000,
+        statusCode,
+        body: []
+      }).as('slowProbe')
+      cy.intercept('GET', `${api}statements/list*`).as('healthyList')
+
+      const checkRange = (begin, end) => {
+        cy.wait('@healthyList', { requestTimeout: 8000 }).then(
+          ({ request, response }) => {
+            expect(response.statusCode).to.equal(200)
+            expect(request.query.begin_time).to.equal(String(begin))
+            expect(request.query.end_time).to.equal(String(end))
+          }
+        )
+      }
+      cy.fixture('uri.json').then((uri) =>
+        cy.visit(`${uri.statement}?from=10000&to=10900`)
+      )
+      cy.get('@slowProbe.all').should('have.length', 1)
+      cy.get('@healthyList.all').should('have.length', 0)
+      checkRange(10000, 10900)
+      cy.wait('@slowProbe')
+        .its('response.statusCode')
+        .should('equal', statusCode)
+      if (statusCode === 200) checkRange(8200, 12700)
+      cy.get('[data-e2e=statements_table]').should('be.visible')
+      cy.get('@healthyList.all').should(
+        'have.length',
+        statusCode === 200 ? 2 : 1
+      )
+    })
+  }
+})

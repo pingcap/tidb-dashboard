@@ -133,17 +133,17 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			command.Stderr = &stderr
 			err := command.Run()
 			output := stdout.String() + stderr.String()
-			require.NoError(t, ctx.Err(), string(output))
-			require.Zero(t, redirectedRequests.Load(), string(output))
+			require.NoError(t, ctx.Err(), output)
+			require.Zero(t, redirectedRequests.Load(), output)
 			require.Zero(t, symbolHeads.Load(), output)
 			if testCase.redirectAt == "" {
-				require.NoError(t, err, string(output))
+				require.NoError(t, err, output)
 				require.Zero(t, redirectResponses.Load(), output)
-				require.EqualValues(t, 1, symbolPosts.Load(), string(output))
-				require.Contains(t, string(output), "test_function")
+				require.EqualValues(t, 1, symbolPosts.Load(), output)
+				require.Contains(t, output, "test_function")
 			} else {
 				require.Error(t, err, output)
-				require.EqualValues(t, 1, redirectResponses.Load(), string(output))
+				require.EqualValues(t, 1, redirectResponses.Load(), output)
 				if testCase.status == http.StatusServiceUnavailable {
 					require.Contains(t, stderr.String(), "Failed to fetch", output)
 				} else {

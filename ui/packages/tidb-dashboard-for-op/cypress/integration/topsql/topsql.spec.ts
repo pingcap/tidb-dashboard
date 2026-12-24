@@ -61,7 +61,7 @@ skipOn(Cypress.env('TIDB_VERSION') !== 'latest', () => {
       })
     })
 
-    beforeEach(() => {
+    beforeEach(function () {
       cy.login('root')
 
       cy.intercept(`${Cypress.env('apiBasePath')}/topsql/config`).as(
@@ -77,15 +77,44 @@ skipOn(Cypress.env('TIDB_VERSION') !== 'latest', () => {
           url: `${Cypress.env('apiBasePath')}/topsql/instances?*`
         },
         { fixture: 'topsql_instance:end=1641934800&start=1641916800.json' }
-      )
+      ).as('getTopsqlInstances')
 
-      // clear the user preference before visit top sql page
-      cy.window().then((win) => win.sessionStorage.clear())
       cy.visit(this.uri.topsql)
-
-      // consume the first screen intercepted request when page loaded
-      cy.wait('@getTopsqlSummary')
       cy.wait('@getTopsqlConfig')
+      cy.wait('@getTopsqlInstances')
+      cy.getByTestId('instance-selector').click()
+      cy.contains('.ant-select-item-option', '127.0.0.1:10080').click()
+      cy.wait('@getTopsqlSummary')
+    })
+
+    it('waits for a choice and queries only the selected instance', function () {
+      cy.intercept(`${Cypress.env('apiBasePath')}/topsql/summary?*`).as(
+        'entrySummary'
+      )
+      cy.visit(this.uri.topsql, {
+        onBeforeLoad(win) {
+          win.sessionStorage.setItem(
+            'topsql.instance',
+            JSON.stringify({
+              instance: '127.0.0.1:10080',
+              instance_type: 'tidb'
+            })
+          )
+        }
+      })
+      cy.wait('@getTopsqlInstances')
+      cy.getByTestId('instance-selector').click()
+      cy.contains('.ant-select-item-option', '127.0.0.1:20160').should(
+        'be.visible'
+      )
+      cy.get('@entrySummary.all').should('have.length', 0)
+      cy.contains('.ant-select-item-option', '127.0.0.1:20160').click()
+      cy.wait('@entrySummary').then(({ request }) => {
+        const params = new URL(request.url).searchParams
+        expect(params.get('instance')).to.equal('127.0.0.1:20160')
+        expect(params.get('instance_type')).to.equal('tikv')
+      })
+      cy.get('@entrySummary.all').should('have.length', 1)
     })
 
     describe('Update time range', () => {

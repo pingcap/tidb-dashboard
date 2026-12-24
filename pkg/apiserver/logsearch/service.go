@@ -282,13 +282,37 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return
 	}
 
-	// Reset task status
+	err = s.db.WithContext(c.Request.Context()).Transaction(func(transaction *gorm.DB) error {
+		result := transaction.Model(&TaskGroupModel{}).
+			Where("id = ? AND state = ?", taskGroup.ID, TaskGroupStateFinished).
+			Update("state", TaskGroupStateRunning)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return rest.ErrBadRequest.New("Task group changed while validating retry; refresh and retry")
+		}
+		for _, task := range tasks {
+			result = transaction.Model(&TaskModel{}).
+				Where("id = ? AND task_group_id = ? AND state = ?", task.ID, taskGroup.ID, TaskStateError).
+				Updates(map[string]interface{}{"state": TaskStateRunning, "error": nil})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return rest.ErrBadRequest.New("Task changed while validating retry; refresh and retry")
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		rest.Error(c, err)
+		return
+	}
 	taskGroup.State = TaskGroupStateRunning
-	s.db.Save(&taskGroup)
 	for _, task := range tasks {
 		task.Error = nil
 		task.State = TaskStateRunning
-		s.db.Save(task)
 	}
 
 	if !s.scheduler.AsyncStart(&taskGroup, tasks) {
@@ -345,7 +369,24 @@ func (s *Service) DeleteTaskGroup(c *gin.Context) {
 		rest.Error(c, err)
 		return
 	}
-	taskGroup.Delete(s.db, s.logStoreDirectory)
+	err = s.db.WithContext(c.Request.Context()).Transaction(func(transaction *gorm.DB) error {
+		result := transaction.Where("id = ? AND state != ?", taskGroup.ID, TaskGroupStateRunning).Delete(&TaskGroupModel{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return rest.ErrBadRequest.New("Task group changed before deletion; refresh and retry")
+		}
+		if err := transaction.Where("task_group_id = ?", taskGroup.ID).Delete(&PreviewModel{}).Error; err != nil {
+			return err
+		}
+		return transaction.Where("task_group_id = ?", taskGroup.ID).Delete(&TaskModel{}).Error
+	})
+	if err != nil {
+		rest.Error(c, err)
+		return
+	}
+	removeTaskGroupDirectory(s.logStoreDirectory, taskGroup.ID, taskGroup.LogStoreDir)
 	c.JSON(http.StatusOK, rest.EmptyResponse{})
 }
 

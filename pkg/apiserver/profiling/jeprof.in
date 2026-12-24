@@ -3321,13 +3321,41 @@ sub AddEntries {
 
 ##### Code to profile a server dynamically #####
 
+sub CheckedURLFetcher {
+  my @fetcher = @_;
+  my $headers;
+  if ($fetcher[0] =~ m{(?:^|/)curl$}) {
+    $headers = TempName($$, "headers");
+    push(@fetcher, "--dump-header", $headers);
+  }
+  return ($headers, @fetcher);
+}
+
+sub CheckHTTPStatus {
+  my ($headers, $url) = @_;
+  return unless defined($headers);
+  open(my $response_headers, "<", $headers)
+      or error("Failed to read HTTP status from $url: $!\n");
+  my $status;
+  while (<$response_headers>) {
+    $status = $1 if m{^HTTP/\S+\s+(\d{3})\b};
+  }
+  close($response_headers);
+  unlink($headers);
+  error("Missing HTTP status from $url\n") unless defined($status);
+  error("Failed to fetch $url: HTTP status $status\n")
+      unless $status >= 200 && $status < 300;
+}
+
 sub CheckSymbolPage {
   my $url = SymbolPageURL();
-  my $command = ShellEscape(@URL_FETCHER, $url);
+  my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
+  my $command = ShellEscape(@fetcher, $url);
   open(SYMBOL, "$command |") or error($command);
   my $line = <SYMBOL>;
   $line =~ s/\r//g;         # turn windows-looking lines into unix-looking lines
-  close(SYMBOL);
+  close(SYMBOL) or error("Failed to fetch symbols from $url\n");
+  CheckHTTPStatus($headers, $url);
   unless (defined($line)) {
     error("$url doesn't exist\n");
   }
@@ -3378,11 +3406,13 @@ sub SymbolPageURL {
 sub FetchProgramName() {
   my ($hostport, $baseURL, $path) = ParseProfileURL($main::pfile_args[0]);
   my $url = "$baseURL$PROGRAM_NAME_PAGE";
-  my $command_line = ShellEscape(@URL_FETCHER, $url);
+  my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
+  my $command_line = ShellEscape(@fetcher, $url);
   open(CMDLINE, "$command_line |") or error($command_line);
   my $cmdline = <CMDLINE>;
   $cmdline =~ s/\r//g;   # turn windows-looking lines into unix-looking lines
-  close(CMDLINE);
+  close(CMDLINE) or error("Failed to fetch program name from $url\n");
+  CheckHTTPStatus($headers, $url);
   error("Failed to get program name from $url\n") unless defined($cmdline);
   $cmdline =~ s/\x00.+//;  # Remove argv[1] and latters.
   $cmdline =~ s!\n!!g;  # Remove LFs.
@@ -3480,21 +3510,28 @@ sub FetchSymbols {
 
     my $url = SymbolPageURL();
 
+    my ($headers, @fetcher) = CheckedURLFetcher(@URL_FETCHER);
     my $command_line;
     if (join(" ", @URL_FETCHER) =~ m/\bcurl -s/) {
       $url = AppendSymbolFilterParams($url);
-      $command_line = ShellEscape(@URL_FETCHER, "-d", "\@$main::tmpfile_sym",
+      $command_line = ShellEscape(@fetcher, "-d", "\@$main::tmpfile_sym",
                                   $url);
     } else {
       $url = AppendSymbolFilterParams($url);
-      $command_line = (ShellEscape(@URL_FETCHER, "--post", $url)
+      $command_line = (ShellEscape(@fetcher, "--post", $url)
                        . " < " . ShellEscape($main::tmpfile_sym));
     }
+    my $symbol_file = TempName($$, "symbols");
+    system($command_line . " > " . ShellEscape($symbol_file)) == 0
+        or error("Failed to fetch symbols from $url\n");
+    CheckHTTPStatus($headers, $url);
     # We use c++filt in case $SYMBOL_PAGE gives us mangled symbols.
     my $escaped_cppfilt = ShellEscape($obj_tool_map{"c++filt"});
-    open(SYMBOL, "$command_line | $escaped_cppfilt |") or error($command_line);
+    open(SYMBOL, "$escaped_cppfilt < " . ShellEscape($symbol_file) . " |")
+        or error("Failed to demangle symbols from $url\n");
     $symbol_map = ReadSymbols(*SYMBOL{IO});
-    close(SYMBOL);
+    close(SYMBOL) or error("Failed to demangle symbols from $url\n");
+    unlink($symbol_file);
   }
 
   my $symbols = {};
@@ -3597,7 +3634,8 @@ sub FetchDynamicProfile {
       return $real_profile;
     }
 
-    my @fetcher = AddFetchTimeout($fetch_timeout, @URL_FETCHER);
+    my ($headers, @fetcher) = CheckedURLFetcher(AddFetchTimeout($fetch_timeout, @URL_FETCHER));
+    $main::tempnames{$tmp_profile} = 1;
     open(my $profile_out, ">", $tmp_profile)
         or error("Unable to open profile file: $!\n");
     binmode($profile_out);
@@ -3617,6 +3655,7 @@ sub FetchDynamicProfile {
     }
     close($profile_fetcher)
         or error("Failed to fetch profile: $!\n");
+    CheckHTTPStatus($headers, $url);
     close($profile_out)
         or error("Failed to write profile: $!\n");
     if ($path =~ m/$PROFILE_PAGE|$PMUPROFILE_PAGE|$CENSUSPROFILE_PAGE/){

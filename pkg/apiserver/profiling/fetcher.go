@@ -7,15 +7,18 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"time"
 
+	"go.etcd.io/etcd/client/pkg/v3/transport"
 	"go.uber.org/fx"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
+	"github.com/pingcap/tidb-dashboard/pkg/httpc"
 	"github.com/pingcap/tidb-dashboard/pkg/pd"
 	"github.com/pingcap/tidb-dashboard/pkg/scheduling"
 	"github.com/pingcap/tidb-dashboard/pkg/ticdc"
@@ -52,44 +55,49 @@ type fetchers struct {
 }
 
 var newFetchers = fx.Provide(func(
-	tikvClient *tikv.Client,
+	lifecycle fx.Lifecycle,
+	httpClient *httpc.Client,
 	tidbClient *tidb.Client,
-	pdClient *pd.Client,
-	tiflashClient *tiflash.Client,
-	ticdcClient *ticdc.Client,
-	tiproxyClient *tiproxy.Client,
-	tsoClient *tso.Client,
-	schedulingClient *scheduling.Client,
 	config *config.Config,
 ) *fetchers {
+	return buildFetchers(lifecycle, httpClient, tidbClient, config)
+})
+
+func buildFetchers(lifecycle fx.Lifecycle, httpClient *httpc.Client, tidbClient *tidb.Client, config *config.Config) *fetchers {
+	profilingClient := httpClient.Clone()
+	profilingClient.CheckRedirect = func(_ *http.Request, _ []*http.Request) error {
+		return http.ErrUseLastResponse
+	}
 	return &fetchers{
 		tikv: &tikvFetcher{
-			client: tikvClient,
+			client: tikv.NewTiKVClient(lifecycle, profilingClient, config),
 		},
 		tiflash: &tiflashFetcher{
-			client: tiflashClient,
+			client:  tiflash.NewTiFlashClient(lifecycle, profilingClient, config),
+			tlsInfo: config.ClusterTLSInfo,
 		},
 		tidb: &tidbFetcher{
-			client: tidbClient,
+			client:     tidbClient,
+			httpClient: profilingClient,
 		},
 		pd: &pdFetcher{
-			client:              pdClient,
+			client:              pd.NewPDClient(lifecycle, profilingClient, config),
 			statusAPIHTTPScheme: config.GetClusterHTTPScheme(),
 		},
 		ticdc: &ticdcFecther{
-			client: ticdcClient,
+			client: ticdc.NewTiCDCClient(lifecycle, profilingClient, config),
 		},
 		tiproxy: &tiproxyFecther{
-			client: tiproxyClient,
+			client: tiproxy.NewTiProxyClient(lifecycle, profilingClient, config),
 		},
 		tso: &tsoFetcher{
-			client: tsoClient,
+			client: tso.NewTSOClient(lifecycle, profilingClient, config),
 		},
 		scheduling: &schedulingFetcher{
-			client: schedulingClient,
+			client: scheduling.NewSchedulingClient(lifecycle, profilingClient, config),
 		},
 	}
-})
+}
 
 type tikvFetcher struct {
 	client *tikv.Client
@@ -142,13 +150,31 @@ func (f *tikvFetcher) fetch(op *fetchOptions) ([]byte, error) {
 }
 
 type tiflashFetcher struct {
-	client *tiflash.Client
+	client  *tiflash.Client
+	tlsInfo *transport.TLSInfo
 }
 
 func (f *tiflashFetcher) fetch(op *fetchOptions) ([]byte, error) {
 	if strings.HasSuffix(op.path, "heap") {
 		scheme := f.client.GetHTTPScheme()
-		cmd := exec.Command("perl", "/dev/stdin", "--raw", scheme+"://"+net.JoinHostPort(op.ip, strconv.Itoa(op.port))+op.path) //nolint:gosec
+		args := []string{"/dev/stdin", "--raw"}
+		if tlsInfo := f.tlsInfo; scheme == "https" && tlsInfo != nil {
+			cert, key := tlsInfo.ClientCertFile, tlsInfo.ClientKeyFile
+			if cert == "" && key == "" {
+				cert, key = tlsInfo.CertFile, tlsInfo.KeyFile
+			}
+			if (cert == "") != (key == "") {
+				return nil, fmt.Errorf("incomplete client certificate and key for tiflash heap profile")
+			}
+			if cert != "" {
+				args = append(args, "--tls-cert="+cert, "--tls-key="+key)
+			}
+			if tlsInfo.TrustedCAFile != "" {
+				args = append(args, "--tls-ca="+tlsInfo.TrustedCAFile)
+			}
+		}
+		url := scheme + "://" + net.JoinHostPort(op.ip, strconv.Itoa(op.port)) + op.path
+		cmd := exec.Command("perl", append(args, url)...) // #nosec G204 -- fixed interpreter and embedded script, arguments passed separately.
 		cmd.Stdin = strings.NewReader(jeprof)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {
@@ -181,11 +207,12 @@ func (f *tiflashFetcher) fetch(op *fetchOptions) ([]byte, error) {
 }
 
 type tidbFetcher struct {
-	client *tidb.Client
+	client     *tidb.Client
+	httpClient *httpc.Client
 }
 
 func (f *tidbFetcher) fetch(op *fetchOptions) ([]byte, error) {
-	return f.client.WithEnforcedStatusAPIAddress(op.ip, op.port).WithStatusAPITimeout(maxProfilingTimeout).SendGetRequest(op.path)
+	return f.client.WithStatusAPIHTTPClient(f.httpClient).WithEnforcedStatusAPIAddress(op.ip, op.port).WithStatusAPITimeout(maxProfilingTimeout).SendGetRequest(op.path)
 }
 
 type pdFetcher struct {

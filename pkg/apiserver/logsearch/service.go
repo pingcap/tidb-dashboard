@@ -11,14 +11,17 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/pingcap/log"
+	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
+	"gorm.io/gorm"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/model"
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/utils"
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 	"github.com/pingcap/tidb-dashboard/pkg/dbstore"
+	"github.com/pingcap/tidb-dashboard/pkg/pd"
 	"github.com/pingcap/tidb-dashboard/util/rest"
 )
 
@@ -30,9 +33,11 @@ type Service struct {
 	logStoreDirectory string
 	db                *dbstore.DB
 	scheduler         *Scheduler
+	pdClient          *pd.Client
+	etcdClient        *clientv3.Client
 }
 
-func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service {
+func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB, pdClient *pd.Client, etcdClient *clientv3.Client) *Service {
 	dir := config.TempDir
 	if dir == "" {
 		// Keep the default directory stable across restarts so persisted task
@@ -54,6 +59,8 @@ func NewService(lc fx.Lifecycle, config *config.Config, db *dbstore.DB) *Service
 		logStoreDirectory: dir,
 		db:                db,
 		scheduler:         nil, // will be filled after scheduler is created
+		pdClient:          pdClient,
+		etcdClient:        etcdClient,
 	}
 	scheduler := NewScheduler(service)
 	service.scheduler = scheduler
@@ -112,6 +119,10 @@ func (s *Service) CreateTaskGroup(c *gin.Context) {
 	}
 	if len(req.Targets) == 0 {
 		rest.Error(c, rest.ErrBadRequest.New("Expect at least 1 target"))
+		return
+	}
+	if err := s.validateTargets(c.Request.Context(), req.Targets); err != nil {
+		rest.Error(c, rest.ErrBadRequest.Wrap(err, "Log search targets could not be validated"))
 		return
 	}
 	stats := model.NewRequestTargetStatisticsFromArray(&req.Targets)
@@ -231,6 +242,14 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return
 	}
 
+	// A second retry could fail and restore Finished/Error while the first
+	// request is validating its snapshot. Reject it instead of queuing it.
+	if _, busy := s.scheduler.retryingTaskGroups.LoadOrStore(taskGroupID, struct{}{}); busy {
+		rest.Error(c, rest.ErrBadRequest.New("Retry already in progress"))
+		return
+	}
+	defer s.scheduler.retryingTaskGroups.Delete(taskGroupID)
+
 	// Currently we can only retry finished task group.
 	taskGroup := TaskGroupModel{}
 	if err := s.db.Where("id = ? AND state = ?", taskGroupID, TaskGroupStateFinished).First(&taskGroup).Error; err != nil {
@@ -250,19 +269,67 @@ func (s *Service) RetryTask(c *gin.Context) {
 		return
 	}
 
-	// Reset task status
+	targets := make([]model.RequestTargetNode, 0, len(tasks))
+	for _, task := range tasks {
+		if task.Target == nil {
+			rest.Error(c, rest.ErrBadRequest.New("Log search task has no target"))
+			return
+		}
+		targets = append(targets, *task.Target)
+	}
+	if err := s.validateTargets(c.Request.Context(), targets); err != nil {
+		rest.Error(c, rest.ErrBadRequest.Wrap(err, "Log search targets could not be validated"))
+		return
+	}
+
+	// SyncRun saves Finished before the scheduler releases its slot.
+	group := s.scheduler.tryReserve(&taskGroup)
+	if group == nil {
+		rest.Error(c, rest.ErrBadRequest.New("Task group is still finishing; refresh and retry"))
+		return
+	}
+	err = s.db.WithContext(c.Request.Context()).Transaction(func(transaction *gorm.DB) error {
+		result := transaction.Model(&TaskGroupModel{}).
+			Where("id = ? AND state = ?", taskGroup.ID, TaskGroupStateFinished).
+			Update("state", TaskGroupStateRunning)
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return rest.ErrBadRequest.New("Task group changed while validating retry; refresh and retry")
+		}
+		for _, task := range tasks {
+			result = transaction.Model(&TaskModel{}).
+				Where("id = ? AND task_group_id = ? AND state = ?", task.ID, taskGroup.ID, TaskStateError).
+				Updates(map[string]interface{}{"state": TaskStateRunning, "error": nil})
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected != 1 {
+				return rest.ErrBadRequest.New("Task changed while validating retry; refresh and retry")
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		s.scheduler.runningTaskGroups.Delete(taskGroup.ID)
+		rest.Error(c, err)
+		return
+	}
 	taskGroup.State = TaskGroupStateRunning
-	s.db.Save(&taskGroup)
 	for _, task := range tasks {
 		task.Error = nil
 		task.State = TaskStateRunning
-		s.db.Save(task)
 	}
 
-	if !s.scheduler.AsyncStart(&taskGroup, tasks) {
-		log.Error("Failed to retry task group", zap.Uint("task_group_id", taskGroup.ID))
-	}
+	s.scheduler.startReserved(group, tasks)
 	c.JSON(http.StatusOK, rest.EmptyResponse{})
+}
+
+func (s *Service) validateTargets(ctx context.Context, targets []model.RequestTargetNode) error {
+	return utils.ValidateDiagnosticTargets(ctx, targets, func(ctx context.Context, kind model.NodeKind) (map[utils.DiagnosticEndpoint]struct{}, error) {
+		return utils.FetchDiagnosticTopology(ctx, s.pdClient, s.etcdClient, kind, false)
+	}, log.L())
 }
 
 // @Summary Cancel running tasks in a log search task group
@@ -307,7 +374,24 @@ func (s *Service) DeleteTaskGroup(c *gin.Context) {
 		rest.Error(c, err)
 		return
 	}
-	taskGroup.Delete(s.db, s.logStoreDirectory)
+	err = s.db.WithContext(c.Request.Context()).Transaction(func(transaction *gorm.DB) error {
+		result := transaction.Where("id = ? AND state != ?", taskGroup.ID, TaskGroupStateRunning).Delete(&TaskGroupModel{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected != 1 {
+			return rest.ErrBadRequest.New("Task group changed before deletion; refresh and retry")
+		}
+		if err := transaction.Where("task_group_id = ?", taskGroup.ID).Delete(&PreviewModel{}).Error; err != nil {
+			return err
+		}
+		return transaction.Where("task_group_id = ?", taskGroup.ID).Delete(&TaskModel{}).Error
+	})
+	if err != nil {
+		rest.Error(c, err)
+		return
+	}
+	removeTaskGroupDirectory(s.logStoreDirectory, taskGroup.ID, taskGroup.LogStoreDir)
 	c.JSON(http.StatusOK, rest.EmptyResponse{})
 }
 

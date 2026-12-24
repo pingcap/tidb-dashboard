@@ -4,6 +4,7 @@ package profiling
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 	"github.com/pingcap/tidb-dashboard/pkg/dbstore"
 	"github.com/pingcap/tidb-dashboard/pkg/pd"
+	"github.com/pingcap/tidb-dashboard/util/rest"
 )
 
 const (
@@ -69,7 +71,7 @@ var newService = fx.Provide(func(lc fx.Lifecycle, p ServiceParams, fts *fetchers
 	if err := autoMigrate(p.LocalStore); err != nil {
 		return nil, err
 	}
-	s := &Service{params: p, fetchers: fts}
+	s := &Service{params: p, fetchers: fts, sessionCh: make(chan *StartRequestSession, 1000)}
 	lc.Append(fx.Hook{
 		OnStart: func(ctx context.Context) error {
 			s.lifecycleCtx = ctx
@@ -89,10 +91,20 @@ var newService = fx.Provide(func(lc fx.Lifecycle, p ServiceParams, fts *fetchers
 	return s, nil
 })
 
+func (s *Service) enqueueManualRequest(session *StartRequestSession) error {
+	if err := s.lifecycleCtx.Err(); err != nil {
+		return err
+	}
+	select {
+	case s.sessionCh <- session:
+		return nil
+	case <-s.lifecycleCtx.Done():
+		return s.lifecycleCtx.Err()
+	}
+}
+
 func (s *Service) serviceLoop(ctx context.Context) {
 	cfgCh := s.params.ConfigManager.NewPushChannel()
-	s.sessionCh = make(chan *StartRequestSession, 1000)
-	defer close(s.sessionCh)
 
 	var dc *config.DynamicConfig
 	var timeCh <-chan time.Time = make(chan time.Time, 1)
@@ -126,6 +138,12 @@ func (s *Service) serviceLoop(ctx context.Context) {
 				_, _ = s.exclusiveExecute(ctx, req)
 			}
 		case session := <-s.sessionCh:
+			if err := ctx.Err(); err != nil {
+				session.err = ErrIgnoredRequest.Wrap(err, "profiling service is stopping; retry when it is available").
+					WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable))
+				close(session.ch)
+				return
+			}
 			s.handleRequest(ctx, session, dc)
 		}
 	}
@@ -133,6 +151,11 @@ func (s *Service) serviceLoop(ctx context.Context) {
 
 func (s *Service) handleRequest(ctx context.Context, session *StartRequestSession, dc *config.DynamicConfig) {
 	defer close(session.ch)
+	if dc == nil {
+		session.err = ErrIgnoredRequest.New("profiling configuration is not ready; retry when it is available").
+			WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable))
+		return
+	}
 	if dc.Profiling.AutoCollectionDurationSecs > 0 {
 		session.err = ErrIgnoredRequest.New("automatic collection is enabled")
 		log.Warn("request is ignored", zap.Error(session.err))

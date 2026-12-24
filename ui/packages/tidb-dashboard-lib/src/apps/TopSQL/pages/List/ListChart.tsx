@@ -19,6 +19,7 @@ import { AggLevel, OrderBy } from './List'
 export interface ListChartProps {
   data: any[]
   timeWindowSize: number
+  readBucketSeconds: number
   groupBy: string
   orderBy: OrderBy
   timeRangeTimestamp: [number, number]
@@ -66,7 +67,7 @@ const getAxisTickFormatter = (orderBy: OrderBy) => {
         getValueFormat('bytes')(v, decimals)
     case OrderBy.RocksdbBlockReadCount:
       return (v: number, decimals: number) =>
-        getValueFormat('short')(v, decimals)
+        getValueFormat('iops')(v, decimals)
     case OrderBy.CpuTime:
     default:
       return (v: number, decimals: number) => getValueFormat('ms')(v, decimals)
@@ -75,7 +76,15 @@ const getAxisTickFormatter = (orderBy: OrderBy) => {
 
 export const ListChart = forwardRef<Chart, ListChartProps>(
   (
-    { onBrushEnd, data, groupBy, orderBy, timeWindowSize, timeRangeTimestamp },
+    {
+      onBrushEnd,
+      data,
+      groupBy,
+      orderBy,
+      timeWindowSize,
+      readBucketSeconds,
+      timeRangeTimestamp
+    },
     ref
   ) => {
     const { t } = useTranslation()
@@ -85,18 +94,27 @@ export const ListChart = forwardRef<Chart, ListChartProps>(
       groupBy,
       orderBy,
       timeWindowSize,
+      readBucketSeconds,
       timeRangeTimestamp
     })
     const { chartData } = useChartData(
       bundle.data,
       bundle.groupBy,
-      bundle.orderBy
+      bundle.orderBy,
+      bundle.readBucketSeconds
     )
     const { digestMap } = useDigestMap(bundle.data, bundle.groupBy)
 
     useChange(() => {
-      setBundle({ data, groupBy, orderBy, timeWindowSize, timeRangeTimestamp })
-    }, [data, groupBy, orderBy])
+      setBundle({
+        data,
+        groupBy,
+        orderBy,
+        timeWindowSize,
+        readBucketSeconds,
+        timeRangeTimestamp
+      })
+    }, [data, groupBy, orderBy, readBucketSeconds])
 
     return (
       <Chart ref={ref}>
@@ -198,13 +216,20 @@ function useDigestMap(seriesDataO: any[] = [], groupBy: string) {
   return { digestMap }
 }
 
-function useChartData(seriesDataO: any[], groupBy: string, orderBy: OrderBy) {
+function useChartData(
+  seriesDataO: any[],
+  groupBy: string,
+  orderBy: OrderBy,
+  readBucketSeconds: number
+) {
   let chartData: Record<string, Array<[number, number]>> = {}
   chartData = useMemo(() => {
+    if (!seriesDataO) {
+      return {}
+    }
+    const bucketSeconds =
+      orderBy === OrderBy.RocksdbBlockReadCount ? readBucketSeconds : 1
     if (isQueryAggLevel(groupBy)) {
-      if (!seriesDataO) {
-        return {}
-      }
       let seriesData = seriesDataO as TopsqlSummaryItem[]
       // Group by SQL digest + timestamp and sum their values
       const valuesByDigestAndTs: Record<string, Record<number, number>> = {}
@@ -271,7 +296,10 @@ function useChartData(seriesDataO: any[], groupBy: string, orderBy: OrderBy) {
         const valuesByTs = valuesByDigestAndTs[digest]
         for (const ts in valuesByTs) {
           const value = valuesByTs[ts]
-          datum.push([Number(ts), value])
+          datum.push([
+            Number(ts),
+            bucketSeconds === 1 ? value : value / bucketSeconds
+          ])
         }
 
         datumByDigest[digest] = datum
@@ -279,9 +307,6 @@ function useChartData(seriesDataO: any[], groupBy: string, orderBy: OrderBy) {
 
       return datumByDigest
     } else {
-      if (!seriesDataO) {
-        return {}
-      }
       let seriesData = seriesDataO as TopsqlSummaryByItem[]
       const datumBy: Record<string, Array<[number, number]>> = {}
 
@@ -312,13 +337,16 @@ function useChartData(seriesDataO: any[], groupBy: string, orderBy: OrderBy) {
         series.timestamp_sec?.forEach((t, i) => {
           const value = getValue(series, i)
           if (value > 0) {
-            datumBy[key].push([t, value])
+            datumBy[key].push([
+              t,
+              bucketSeconds === 1 ? value : value / bucketSeconds
+            ])
           }
         })
       })
       return datumBy
     }
-  }, [seriesDataO, groupBy, orderBy])
+  }, [seriesDataO, groupBy, orderBy, readBucketSeconds])
 
   return {
     chartData

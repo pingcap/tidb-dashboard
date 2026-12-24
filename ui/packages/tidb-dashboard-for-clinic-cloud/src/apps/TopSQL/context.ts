@@ -10,6 +10,8 @@ import {
 import client, { TopsqlEditableConfig } from '~/client'
 
 class DataSource implements ITopSQLDataSource {
+  readonly summaryBucketPolicy = 'deltalake'
+
   topsqlConfigGet(options?: ReqConfig) {
     return client.getInstance().topsqlConfigGet(options)
   }

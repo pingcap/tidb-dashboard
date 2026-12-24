@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -58,11 +59,24 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			t.Skipf("%s is not installed", tool)
 		}
 	}
-	for _, redirectAt := range []string{"symbol get", "cmdline", "heap", "symbol post", "symbol head"} {
-		t.Run(redirectAt, func(t *testing.T) {
+	for _, testCase := range []struct {
+		name       string
+		redirectAt string
+		status     int
+	}{
+		{name: "symbol get", redirectAt: "symbol get"},
+		{name: "cmdline", redirectAt: "cmdline"},
+		{name: "heap", redirectAt: "heap"},
+		{name: "symbol post", redirectAt: "symbol post"},
+		{name: "symbol post temporary redirect", redirectAt: "symbol post", status: http.StatusTemporaryRedirect},
+		{name: "symbol post fetch failure", redirectAt: "symbol post", status: http.StatusServiceUnavailable},
+		{name: "successful collection without symbol HEAD"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
 			var redirectedRequests atomic.Int32
 			var redirectResponses atomic.Int32
 			var symbolPosts atomic.Int32
+			var symbolHeads atomic.Int32
 			destination := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 				redirectedRequests.Add(1)
 				_, _ = writer.Write([]byte("unexpected redirect target"))
@@ -78,6 +92,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 						symbolPosts.Add(1)
 					case http.MethodHead:
 						step = "symbol head"
+						symbolHeads.Add(1)
 					default:
 						step, body = "symbol get", "num_symbols: 1\n"
 					}
@@ -90,9 +105,15 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 					writer.WriteHeader(http.StatusNotFound)
 					return
 				}
-				if step == redirectAt {
+				if step == "symbol head" || step == testCase.redirectAt {
 					redirectResponses.Add(1)
-					http.Redirect(writer, request, destination.URL, http.StatusFound)
+					writer.Header().Set("Location", destination.URL)
+					status := testCase.status
+					if status == 0 {
+						status = http.StatusFound
+					}
+					writer.WriteHeader(status)
+					_, _ = writer.Write([]byte(body))
 					return
 				}
 				_, _ = writer.Write([]byte(body))
@@ -104,15 +125,32 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			command := exec.CommandContext(ctx, "perl", "/dev/stdin", "--raw", server.URL+"/pprof/heap")
 			command.Stdin = strings.NewReader(jeprof)
 			command.Env = append(os.Environ(), "URL_FETCHER=curl -s --fail --noproxy *", "JEPROF_TMPDIR="+dir, "HOME="+dir, "CURL_HOME="+dir, "LC_ALL=C", "LANG=C", "LC_CTYPE=C")
-			output, err := command.CombinedOutput()
+			var stdout, stderr bytes.Buffer
+			command.Stdout = &stdout
+			command.Stderr = &stderr
+			err := command.Run()
+			output := stdout.String() + stderr.String()
 			require.NoError(t, ctx.Err(), string(output))
 			require.Zero(t, redirectedRequests.Load(), string(output))
-			if redirectAt == "symbol head" {
+			require.Zero(t, symbolHeads.Load(), output)
+			if testCase.redirectAt == "" {
 				require.NoError(t, err, string(output))
+				require.Zero(t, redirectResponses.Load(), output)
 				require.EqualValues(t, 1, symbolPosts.Load(), string(output))
 				require.Contains(t, string(output), "test_function")
 			} else {
+				require.Error(t, err, output)
 				require.EqualValues(t, 1, redirectResponses.Load(), string(output))
+				if testCase.status == http.StatusServiceUnavailable {
+					require.Contains(t, stderr.String(), "Failed to fetch symbols", output)
+				} else {
+					status := testCase.status
+					if status == 0 {
+						status = http.StatusFound
+					}
+					require.Contains(t, stderr.String(), "HTTP status "+strconv.Itoa(status), output)
+				}
+				require.Empty(t, stdout.String(), output)
 			}
 		})
 	}

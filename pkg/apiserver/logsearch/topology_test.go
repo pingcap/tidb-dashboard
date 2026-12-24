@@ -26,7 +26,7 @@ import (
 )
 
 func newLogSearchTopologyService(t *testing.T, status int, members string) *Service {
-	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+	return newLogSearchTopologyServiceWithHandler(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/pd/api/v1/members" {
 			t.Errorf("unexpected topology request: %s", request.URL.Path)
 			writer.WriteHeader(http.StatusNotFound)
@@ -35,6 +35,10 @@ func newLogSearchTopologyService(t *testing.T, status int, members string) *Serv
 		writer.WriteHeader(status)
 		_, _ = writer.Write([]byte(members))
 	}))
+}
+
+func newLogSearchTopologyServiceWithHandler(t *testing.T, handler http.Handler) *Service {
+	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	lifecycle := fxtest.NewLifecycle(t)
 	cfg := &config.Config{PDEndPoint: server.URL}
@@ -42,11 +46,16 @@ func newLogSearchTopologyService(t *testing.T, status int, members string) *Serv
 	require.NoError(t, err)
 	sqlDB, err := gormDB.DB()
 	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
 	service := &Service{
-		db:       &dbstore.DB{DB: gormDB},
-		pdClient: pd.NewPDClient(lifecycle, httpc.NewHTTPClient(lifecycle, cfg), cfg),
+		lifecycleCtx:      context.Background(),
+		config:            cfg,
+		logStoreDirectory: t.TempDir(),
+		db:                &dbstore.DB{DB: gormDB},
+		pdClient:          pd.NewPDClient(lifecycle, httpc.NewHTTPClient(lifecycle, cfg), cfg),
 	}
+	service.scheduler = NewScheduler(service)
 	require.NoError(t, autoMigrate(service.db))
 	return service
 }

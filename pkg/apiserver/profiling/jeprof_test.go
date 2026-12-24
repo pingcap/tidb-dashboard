@@ -69,6 +69,9 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 		{name: "heap", redirectAt: "heap"},
 		{name: "symbol post", redirectAt: "symbol post"},
 		{name: "symbol post temporary redirect", redirectAt: "symbol post", status: http.StatusTemporaryRedirect},
+		{name: "symbol get fetch failure", redirectAt: "symbol get", status: http.StatusServiceUnavailable},
+		{name: "cmdline fetch failure", redirectAt: "cmdline", status: http.StatusServiceUnavailable},
+		{name: "heap fetch failure", redirectAt: "heap", status: http.StatusServiceUnavailable},
 		{name: "symbol post fetch failure", redirectAt: "symbol post", status: http.StatusServiceUnavailable},
 		{name: "successful collection without symbol HEAD"},
 	} {
@@ -142,7 +145,7 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 				require.Error(t, err, output)
 				require.EqualValues(t, 1, redirectResponses.Load(), string(output))
 				if testCase.status == http.StatusServiceUnavailable {
-					require.Contains(t, stderr.String(), "Failed to fetch symbols", output)
+					require.Contains(t, stderr.String(), "Failed to fetch", output)
 				} else {
 					status := testCase.status
 					if status == 0 {

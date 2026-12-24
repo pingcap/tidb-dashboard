@@ -115,11 +115,17 @@ func testTiFlashHeapClusterTLS(t *testing.T, mutual bool) {
 	t.Setenv("NO_PROXY", "*")
 	t.Setenv("no_proxy", "*")
 	t.Setenv("URL_FETCHER", "")
+	if mutual {
+		t.Setenv("URL_FETCHER", "curl --max-time 10 -s -L --user-agent jeprof-test")
+	}
 	require.NoError(t, os.WriteFile(filepath.Join(dir, ".curlrc"), []byte("location\n"), 0o600))
 
 	var redirect atomic.Bool
 	var redirected atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if mutual && r.UserAgent() != "jeprof-test" {
+			t.Error("cluster TLS settings replaced URL_FETCHER options")
+		}
 		switch r.URL.Path {
 		case "/debug/pprof/symbol":
 			if r.Method == http.MethodPost {

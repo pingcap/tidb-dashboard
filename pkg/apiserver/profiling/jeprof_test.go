@@ -98,8 +98,9 @@ func TestJeprofDoesNotFollowRedirects(t *testing.T) {
 			}))
 			defer destination.Close()
 			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-				if request.Header.Get("X-Jeprof-Config") != "" {
-					t.Error("curl loaded the user configuration")
+				// Honor unrelated .curlrc settings while overriding location.
+				if request.Header.Get("X-Jeprof-Config") != "loaded" {
+					t.Error("curl ignored the configured header")
 				}
 				var step, body string
 				switch request.URL.Path {

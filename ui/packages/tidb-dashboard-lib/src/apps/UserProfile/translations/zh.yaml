@@ -80,7 +80,7 @@ user_profile:
       copied: 已复制
   revoke_modal:
     title: 你确定你要撤消所有的授权码吗？
-    content: 撤消之后，所有之前授权的授权码都不能再用于登录，而且这个操作不能回滚。
+    content: 撤消之后，所有之前生成的授权码都不能再用于登录，已登录的分享会话也将失效。普通登录会话不受影响，而且这个操作不能回滚。
     ok: 撤消
     cancel: 取消
     success_message: 撤消授权码成功！

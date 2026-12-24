@@ -387,6 +387,7 @@ sub Init() {
   #     contention
   $main::profile_type = '';     # Empty type means "unknown"
 
+  my ($tls_ca, $tls_cert, $tls_key);
   GetOptions("help!"          => \$main::opt_help,
              "version!"       => \$main::opt_version,
              "cum!"           => \$main::opt_cum,
@@ -411,6 +412,9 @@ sub Init() {
              "pdf!"           => \$main::opt_pdf,
              "svg!"           => \$main::opt_svg,
              "gif!"           => \$main::opt_gif,
+             "tls-ca=s"       => \$tls_ca,
+             "tls-cert=s"     => \$tls_cert,
+             "tls-key=s"      => \$tls_key,
              "raw!"           => \$main::opt_raw,
              "collapsed!"     => \$main::opt_collapsed,
              "interactive!"   => \$main::opt_interactive,
@@ -523,8 +527,12 @@ sub Init() {
   $main::prog = "";
   @main::pfile_args = ();
 
-  # Override url_fetcher variable if URL_FETCHER environment variable is set
-  if ($ENV{URL_FETCHER}) {
+  # Keep cluster TLS paths as individual curl arguments, including spaces.
+  if (defined($tls_ca) || defined($tls_cert) || defined($tls_key)) {
+    push(@URL_FETCHER, "--cacert", $tls_ca) if defined($tls_ca);
+    push(@URL_FETCHER, "--cert", $tls_cert) if defined($tls_cert);
+    push(@URL_FETCHER, "--key", $tls_key) if defined($tls_key);
+  } elsif ($ENV{URL_FETCHER}) {
     @URL_FETCHER = split(' ', $ENV{URL_FETCHER});
   }
 

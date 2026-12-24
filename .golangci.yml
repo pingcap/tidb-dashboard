@@ -54,6 +54,14 @@ linters:
           - gosec
         text: G705
         path: _test\.go$
+      - linters:
+          - gosec
+        text: 'G304:'
+        path: ^pkg/apiserver/logsearch/basic_paths_test\.go$
+      - linters:
+          - gosec
+        text: 'G204:'
+        path: ^pkg/apiserver/profiling/jeprof_test\.go$
     paths:
       - swaggerspec
       - pkg/uiserver

@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"go.etcd.io/etcd/client/pkg/v3/transport"
 	"go.uber.org/fx"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
@@ -72,7 +73,8 @@ func buildFetchers(lifecycle fx.Lifecycle, httpClient *httpc.Client, tidbClient 
 			client: tikv.NewTiKVClient(lifecycle, profilingClient, config),
 		},
 		tiflash: &tiflashFetcher{
-			client: tiflash.NewTiFlashClient(lifecycle, profilingClient, config),
+			client:  tiflash.NewTiFlashClient(lifecycle, profilingClient, config),
+			tlsInfo: config.ClusterTLSInfo,
 		},
 		tidb: &tidbFetcher{
 			client:     tidbClient,
@@ -148,13 +150,31 @@ func (f *tikvFetcher) fetch(op *fetchOptions) ([]byte, error) {
 }
 
 type tiflashFetcher struct {
-	client *tiflash.Client
+	client  *tiflash.Client
+	tlsInfo *transport.TLSInfo
 }
 
 func (f *tiflashFetcher) fetch(op *fetchOptions) ([]byte, error) {
 	if strings.HasSuffix(op.path, "heap") {
 		scheme := f.client.GetHTTPScheme()
-		cmd := exec.Command("perl", "/dev/stdin", "--raw", scheme+"://"+net.JoinHostPort(op.ip, strconv.Itoa(op.port))+op.path) //nolint:gosec
+		args := []string{"/dev/stdin", "--raw"}
+		if tlsInfo := f.tlsInfo; scheme == "https" && tlsInfo != nil {
+			cert, key := tlsInfo.ClientCertFile, tlsInfo.ClientKeyFile
+			if cert == "" && key == "" {
+				cert, key = tlsInfo.CertFile, tlsInfo.KeyFile
+			}
+			if (cert == "") != (key == "") {
+				return nil, fmt.Errorf("incomplete client certificate and key for tiflash heap profile")
+			}
+			if cert != "" {
+				args = append(args, "--tls-cert="+cert, "--tls-key="+key)
+			}
+			if tlsInfo.TrustedCAFile != "" {
+				args = append(args, "--tls-ca="+tlsInfo.TrustedCAFile)
+			}
+		}
+		url := scheme + "://" + net.JoinHostPort(op.ip, strconv.Itoa(op.port)) + op.path
+		cmd := exec.Command("perl", append(args, url)...) // #nosec G204 -- fixed interpreter and embedded script, arguments passed separately.
 		cmd.Stdin = strings.NewReader(jeprof)
 		stdout, err := cmd.StdoutPipe()
 		if err != nil {

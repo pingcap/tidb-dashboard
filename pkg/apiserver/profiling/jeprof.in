@@ -3675,6 +3675,7 @@ sub FetchDynamicProfile {
     }
 
     (system("mv", $tmp_profile, $real_profile) == 0) || error("Unable to rename profile\n");
+    delete $main::tempnames{$tmp_profile};
     print STDERR "Wrote profile to $real_profile\n";
     $main::collected_profile = $real_profile;
     return $main::collected_profile;

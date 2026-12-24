@@ -87,11 +87,7 @@ func TestLogSearchRetryWithoutFailuresDoesNotQueryTopology(test *testing.T) {
 	require.NoError(test, fixture.service.db.Model(fixture.task).Updates(map[string]interface{}{"state": TaskStateFinished, "error": nil}).Error)
 	response := <-fixture.startRetry()
 	require.Equal(test, http.StatusOK, response.Code, response.Body.String())
-	select {
-	case <-fixture.validationEntered:
-		test.Fatal("retry without failed tasks must not query topology")
-	default:
-	}
+	require.Zero(test, fixture.topologyRequests.Load())
 	var group TaskGroupModel
 	require.NoError(test, fixture.service.db.First(&group, fixture.group.ID).Error)
 	require.Equal(test, TaskGroupStateFinished, group.State)

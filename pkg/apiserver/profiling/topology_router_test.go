@@ -184,7 +184,7 @@ func TestProfilingServiceLoopLeavesRequestQueueOpen(t *testing.T) {
 			sessionCh: make(chan *StartRequestSession, 1),
 		}
 		if queuedRequest {
-			service.sessionCh <- &StartRequestSession{}
+			service.sessionCh <- &StartRequestSession{ch: make(chan struct{})}
 		}
 		service.serviceLoop(ctx)
 		select {
@@ -193,6 +193,54 @@ func TestProfilingServiceLoopLeavesRequestQueueOpen(t *testing.T) {
 		default:
 		}
 	}
+}
+
+type cancelOnSessionCheckContext struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (ctx cancelOnSessionCheckContext) Err() error {
+	ctx.cancel()
+	return ctx.Context.Err()
+}
+
+func TestProfilingServiceLoopCompletesReceivedRequestOnServiceStop(test *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &StartRequestSession{ch: make(chan struct{})}
+	pendingSession := &StartRequestSession{ch: make(chan struct{})}
+	service := &Service{
+		params:    ServiceParams{ConfigManager: &config.DynamicConfigManager{}},
+		sessionCh: make(chan *StartRequestSession, 2),
+	}
+	service.sessionCh <- session
+	service.sessionCh <- pendingSession
+	service.serviceLoop(cancelOnSessionCheckContext{Context: ctx, cancel: cancel})
+	require.Len(test, service.sessionCh, 1)
+	require.Same(test, pendingSession, <-service.sessionCh)
+	select {
+	case <-pendingSession.ch:
+		test.Fatal("unreceived request was completed during service shutdown")
+	default:
+	}
+	require.NoError(test, pendingSession.err)
+	select {
+	case _, open := <-session.ch:
+		require.False(test, open)
+	default:
+		test.Fatal("received request was not notified when the service stopped")
+	}
+	require.ErrorContains(test, session.err, "profiling service is stopping")
+	require.ErrorContains(test, session.err, context.Canceled.Error())
+	require.Nil(test, session.taskGroup)
+	router := gin.New()
+	router.Use(rest.ErrorHandlerFn())
+	router.GET("/result", func(request *gin.Context) { rest.Error(request, session.err) })
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/result", nil))
+	require.Equal(test, http.StatusServiceUnavailable, response.Code)
+	require.Contains(test, response.Body.String(), "api.profiling.ignored_request")
 }
 
 func serveManualProfilingRequest(service *Service, ctx context.Context) (<-chan struct{}, *httptest.ResponseRecorder) {

@@ -40,14 +40,15 @@ func (server *retryDiagnostics) ServerInfo(context.Context, *diagnosticspb.Serve
 }
 
 type logSearchRetryFixture struct {
-	service           *Service
-	router            *gin.Engine
-	group             *TaskGroupModel
-	task              *TaskModel
-	diagnostics       *retryDiagnostics
-	validationEntered <-chan struct{}
-	releaseValidation func()
-	requests          sync.WaitGroup
+	service            *Service
+	router             *gin.Engine
+	group              *TaskGroupModel
+	task               *TaskModel
+	diagnostics        *retryDiagnostics
+	topologyRequests   *atomic.Int32
+	retrySnapshotReady <-chan struct{}
+	releaseValidation  func()
+	requests           sync.WaitGroup
 }
 
 func newLogSearchRetryFixture(t *testing.T) *logSearchRetryFixture {
@@ -59,20 +60,13 @@ func newLogSearchRetryFixture(t *testing.T) *logSearchRetryFixture {
 	go func() { _ = grpcServer.Serve(listener) }()
 	t.Cleanup(grpcServer.Stop)
 	address := listener.Addr().(*net.TCPAddr)
-	validationEntered := make(chan struct{})
+	retrySnapshotReady := make(chan struct{})
 	validationReleased := make(chan struct{})
 	var releaseOnce sync.Once
 	release := func() { releaseOnce.Do(func() { close(validationReleased) }) }
 	var topologyRequests atomic.Int32
-	service := newLogSearchTopologyServiceWithHandler(t, http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if topologyRequests.Add(1) == 1 {
-			close(validationEntered)
-			select {
-			case <-validationReleased:
-			case <-request.Context().Done():
-				return
-			}
-		}
+	service := newLogSearchTopologyServiceWithHandler(t, http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		topologyRequests.Add(1)
 		_, _ = fmt.Fprintf(writer, `{"members":[{"client_urls":["http://127.0.0.1:%d"]}]}`, address.Port)
 	}))
 	group := &TaskGroupModel{State: TaskGroupStateFinished, SearchRequest: &SearchLogRequest{}}
@@ -89,18 +83,31 @@ func newLogSearchRetryFixture(t *testing.T) *logSearchRetryFixture {
 		Target:      &model.RequestTargetNode{Kind: model.NodeKindPD, IP: "127.0.0.1", Port: address.Port},
 	}
 	require.NoError(t, service.db.Create(task).Error)
+	var snapshotPaused atomic.Bool
+	require.NoError(t, service.db.Callback().Query().After("gorm:query").Register("test:pause_retry_snapshot", func(transaction *gorm.DB) {
+		tasks, snapshotQuery := transaction.Statement.Dest.(*[]*TaskModel)
+		if transaction.Error != nil || !snapshotQuery || len(*tasks) == 0 || !snapshotPaused.CompareAndSwap(false, true) {
+			return
+		}
+		close(retrySnapshotReady)
+		select {
+		case <-validationReleased:
+		case <-transaction.Statement.Context.Done():
+		}
+	}))
 	router := gin.New()
 	router.Use(rest.ErrorHandlerFn())
 	router.POST("/logs/taskgroups/:id/retry", service.RetryTask)
 	router.DELETE("/logs/taskgroups/:id", service.DeleteTaskGroup)
 	fixture := &logSearchRetryFixture{
-		service:           service,
-		router:            router,
-		group:             group,
-		task:              task,
-		diagnostics:       diagnostics,
-		validationEntered: validationEntered,
-		releaseValidation: release,
+		service:            service,
+		router:             router,
+		group:              group,
+		task:               task,
+		diagnostics:        diagnostics,
+		topologyRequests:   &topologyRequests,
+		retrySnapshotReady: retrySnapshotReady,
+		releaseValidation:  release,
 	}
 	t.Cleanup(func() {
 		release()
@@ -122,12 +129,13 @@ func (fixture *logSearchRetryFixture) startRetry() <-chan *httptest.ResponseReco
 	return responses
 }
 
-func (fixture *logSearchRetryFixture) waitForValidation(t *testing.T) {
+func (fixture *logSearchRetryFixture) waitForRetrySnapshot(t *testing.T) {
 	select {
-	case <-fixture.validationEntered:
+	case <-fixture.retrySnapshotReady:
 	case <-time.After(time.Second):
-		t.Fatal("retry never entered topology validation")
+		t.Fatal("retry never captured the failed-task snapshot")
 	}
+	require.Zero(t, fixture.topologyRequests.Load())
 }
 
 func (fixture *logSearchRetryFixture) waitForIdle(t *testing.T) {
@@ -142,7 +150,7 @@ func TestLogSearchRetryDoesNotResurrectDeletedTasks(t *testing.T) {
 	completedTask := &TaskModel{TaskGroupID: fixture.group.ID, State: TaskStateFinished, Target: fixture.task.Target}
 	require.NoError(t, fixture.service.db.Create(completedTask).Error)
 	responses := fixture.startRetry()
-	fixture.waitForValidation(t)
+	fixture.waitForRetrySnapshot(t)
 	deletion := httptest.NewRecorder()
 	fixture.router.ServeHTTP(deletion, httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/logs/taskgroups/%d", fixture.group.ID), nil))
 	require.Equal(t, http.StatusOK, deletion.Code)
@@ -161,7 +169,7 @@ func TestLogSearchRetryDoesNotResurrectDeletedTasks(t *testing.T) {
 func TestLogSearchRetryDoesNotRestartCompletedTasks(t *testing.T) {
 	fixture := newLogSearchRetryFixture(t)
 	responses := fixture.startRetry()
-	fixture.waitForValidation(t)
+	fixture.waitForRetrySnapshot(t)
 	secondResponse := <-fixture.startRetry()
 	require.Equal(t, http.StatusOK, secondResponse.Code)
 	fixture.waitForIdle(t)
@@ -187,7 +195,7 @@ func TestLogSearchRetryRollsBackWhenTaskChanges(t *testing.T) {
 			secondTask := &TaskModel{TaskGroupID: fixture.group.ID, State: TaskStateError, Error: fixture.task.Error, Target: fixture.task.Target}
 			require.NoError(t, fixture.service.db.Create(secondTask).Error)
 			responses := fixture.startRetry()
-			fixture.waitForValidation(t)
+			fixture.waitForRetrySnapshot(t)
 			if change == "finished" {
 				require.NoError(t, fixture.service.db.Model(secondTask).Update("state", TaskStateFinished).Error)
 			} else {

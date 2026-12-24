@@ -15,48 +15,50 @@ const (
 )
 
 type Scheduler struct {
-	runningTaskGroups sync.Map
-	service           *Service
+	runningTaskGroups  sync.Map
+	retryingTaskGroups sync.Map // Group IDs held from the first read through retry dispatch.
+	service            *Service
 }
 
 func NewScheduler(service *Service) *Scheduler {
-	return &Scheduler{
-		runningTaskGroups: sync.Map{},
-		service:           service,
-	}
+	return &Scheduler{service: service}
 }
 
 func (s *Scheduler) AsyncStart(taskGroupModel *TaskGroupModel, tasksModel []*TaskModel) bool {
-	log.Debug("Scheduler start task group", zap.Uint("task_group_id", taskGroupModel.ID))
+	group := s.tryReserve(taskGroupModel)
+	if group == nil {
+		return false
+	}
+	s.startReserved(group, tasksModel)
+	return true
+}
+
+// tryReserve claims the group before a retry changes its persisted state.
+func (s *Scheduler) tryReserve(model *TaskGroupModel) *TaskGroup {
+	group := &TaskGroup{service: s.service, model: model}
+	if _, busy := s.runningTaskGroups.LoadOrStore(model.ID, group); busy {
+		return nil
+	}
+	return group
+}
+
+func (s *Scheduler) startReserved(taskGroup *TaskGroup, tasksModel []*TaskModel) {
+	log.Debug("Scheduler start task group", zap.Uint("task_group_id", taskGroup.model.ID))
 
 	previewsLinesPerTask := TaskGroupMaxPreviewLines / len(tasksModel)
 	if previewsLinesPerTask > TaskMaxPreviewLines {
 		previewsLinesPerTask = TaskMaxPreviewLines
 	}
 
-	taskGroup := &TaskGroup{
-		service:                s.service,
-		model:                  taskGroupModel,
-		tasks:                  nil, // Tasks are created only after successfully adding to the sync map.
-		tasksMu:                sync.Mutex{},
-		maxPreviewLinesPerTask: previewsLinesPerTask,
-	}
-	_, alreadyRunning := s.runningTaskGroups.LoadOrStore(taskGroup.model.ID, taskGroup)
-	if alreadyRunning {
-		log.Warn("Scheduler start task group failed, task group is already running", zap.Uint("task_group_id", taskGroupModel.ID))
-		return false
-	}
-
+	taskGroup.maxPreviewLinesPerTask = previewsLinesPerTask
 	taskGroup.InitTasks(s.service.lifecycleCtx, tasksModel)
 
 	go func() {
 		taskGroup.SyncRun()
 		s.runningTaskGroups.Delete(taskGroup.model.ID)
 
-		log.Debug("Scheduler task group finished", zap.Uint("task_group_id", taskGroupModel.ID))
+		log.Debug("Scheduler task group finished", zap.Uint("task_group_id", taskGroup.model.ID))
 	}()
-
-	return true
 }
 
 func (s *Scheduler) AsyncAbort(taskGroupID uint) bool {

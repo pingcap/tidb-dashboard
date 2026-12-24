@@ -36,14 +36,21 @@ Manual profiling requests check the service lifecycle before enqueueing and
 return HTTP 503 if it is stopping. A blocked admission wait observes service
 cancellation. The queue is initialized synchronously and stays open after its
 consumer stops, avoiding initialization and send/close races. Admitted requests
-retain the existing five-second result wait.
+retain the existing five-second result wait. If a manual request arrives before
+the service receives its first dynamic configuration, it returns HTTP 503 and
+the service continues waiting for configuration.
+
+Log search admits one retry per task group at a time. An overlapping retry or
+a retry that cannot reserve the group in the scheduler returns HTTP 400 before
+changing stored results. A failed transaction releases the reservation.
 
 This compatibility fallback is best-effort hardening, not a complete SSRF
 boundary: topology-based target restrictions are unavailable for affected kinds
 while discovery is failing. Profiling redirect restrictions remain in force.
 
-Profiling HTTP clients reject redirects, including the heap collector's manual
-symbol-URL redirect handling. Other clients retain their existing redirect
+Profiling HTTP clients reject redirects. The heap collector requires successful
+HTTP responses. If the optional local `c++filt` tool is missing or fails, it
+uses the downloaded symbols directly. Other clients retain their existing redirect
 behavior. Ordinary reverse proxies that forward requests without returning HTTP
 redirects are unaffected, provided their advertised endpoint is in topology.
 

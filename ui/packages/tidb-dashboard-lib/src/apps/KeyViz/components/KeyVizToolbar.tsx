@@ -16,6 +16,7 @@ import { AutoRefreshButton, Card, Toolbar } from '@lib/components'
 import { getValueFormat } from '@baurine/grafana-value-formats'
 import { isDistro } from '@lib/utils/distro'
 import { telemetry as keyVizTelemetry } from '../utils/telemetry'
+import { normalizeDateRangeOptions } from '../utils/dateRange'
 
 export interface IKeyVizToolbarProps {
   enabled: boolean
@@ -25,6 +26,7 @@ export interface IKeyVizToolbarProps {
   metricType: string
   brightLevel: number
   dateRange: number
+  dateRangeOptions?: number[]
   showHelp: boolean
   showSetting: boolean
   onResetZoom: () => void
@@ -102,8 +104,9 @@ class KeyVizToolbar extends Component<IKeyVizToolbarProps & WithTranslation> {
       showSetting
     } = this.props
 
-    // in hours
-    const dateRangeOptions = [1, 6, 12, 24, 24 * 7]
+    const dateRangeOptions = normalizeDateRangeOptions(
+      this.props.dateRangeOptions
+    )
 
     const MetricOptions = [
       { text: t('keyviz.toolbar.view_type.read_bytes'), value: 'read_bytes' },

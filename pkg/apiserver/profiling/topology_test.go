@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/model"
+	"github.com/pingcap/tidb-dashboard/pkg/apiserver/utils"
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 	"github.com/pingcap/tidb-dashboard/pkg/httpc"
 	"github.com/pingcap/tidb-dashboard/pkg/pd"
@@ -38,7 +39,7 @@ func TestValidateManualTargets(t *testing.T) {
 	invalidHost := registered
 	invalidHost.IP = "bad/host"
 	lookupFailure := errors.New("topology unavailable")
-	registeredEndpoints := map[profilingEndpoint]struct{}{{host: "pd.local", port: 2379}: {}}
+	registeredEndpoints := map[profilingEndpoint]struct{}{{Host: "pd.local", Port: 2379}: {}}
 	testCases := []struct {
 		name         string
 		targets      []model.RequestTargetNode
@@ -81,10 +82,11 @@ func TestValidateManualTargets(t *testing.T) {
 			require.Equal(t, testCase.wantWarnings, observed.Len())
 			if observed.Len() > 0 {
 				entry := observed.All()[0]
-				require.Contains(t, entry.Message, "Allowing manual profiling")
+				require.Contains(t, entry.Message, "Allowing diagnostic targets")
 				require.Equal(t, "pd", entry.ContextMap()["kind"])
 				require.Equal(t, lookupFailure.Error(), entry.ContextMap()["error"])
 				require.Contains(t, entry.ContextMap(), "targets")
+				require.Contains(t, entry.ContextMap(), "topologyQueryTimeout")
 			}
 		})
 	}
@@ -99,7 +101,7 @@ func TestValidateManualTargetsFailureDoesNotDisableOtherKinds(t *testing.T) {
 		if kind == model.NodeKindTiDB {
 			return nil, errors.New("etcd unavailable")
 		}
-		return map[profilingEndpoint]struct{}{{host: "pd.local", port: 2379}: {}}, nil
+		return map[profilingEndpoint]struct{}{{Host: "pd.local", Port: 2379}: {}}, nil
 	}
 	err := validateManualTargets(context.Background(), targets, lookup, zap.NewNop())
 	require.ErrorContains(t, err, "other.local:2379")
@@ -136,6 +138,41 @@ func TestValidateManualTargetsHonorsCallerCancellation(t *testing.T) {
 	core, observed := observer.New(zap.WarnLevel)
 	err := validateManualTargets(ctx, []model.RequestTargetNode{{Kind: model.NodeKindPD, IP: "pd.local", Port: 2379}}, lookup, zap.New(core))
 	require.ErrorIs(t, err, context.Canceled)
+	require.Zero(t, observed.Len())
+}
+
+func TestValidateManualTargetsKeepsCachedChecksAfterLookupTimeout(t *testing.T) {
+	targets := []model.RequestTargetNode{
+		{Kind: model.NodeKindPD, IP: "pd.local", Port: 2379},
+		{Kind: model.NodeKindTiDB, IP: "db.local", Port: 10080},
+		{Kind: model.NodeKindPD, IP: "other.local", Port: 2379},
+	}
+	calls := 0
+	lookup := func(ctx context.Context, kind model.NodeKind) (map[profilingEndpoint]struct{}, error) {
+		calls++
+		if kind == model.NodeKindPD {
+			return map[profilingEndpoint]struct{}{{Host: "pd.local", Port: 2379}: {}}, nil
+		}
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	core, observed := observer.New(zap.WarnLevel)
+	err := validateManualTargets(context.Background(), targets, lookup, zap.New(core))
+	require.ErrorContains(t, err, "other.local:2379")
+	require.Equal(t, 2, calls)
+	require.Equal(t, 1, observed.Len())
+}
+
+func TestValidateManualTargetsHonorsCallerDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	lookup := func(ctx context.Context, _ model.NodeKind) (map[profilingEndpoint]struct{}, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	core, observed := observer.New(zap.WarnLevel)
+	err := validateManualTargets(ctx, []model.RequestTargetNode{{Kind: model.NodeKindPD, IP: "pd.local", Port: 2379}}, lookup, zap.New(core))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.Zero(t, observed.Len())
 }
 
@@ -210,18 +247,26 @@ func TestFetchProfilingTopologyMatchesUIEndpoints(t *testing.T) {
 		t.Run(string(testCase.kind), func(t *testing.T) {
 			endpoints, err := service.fetchProfilingTopology(context.Background(), testCase.kind)
 			require.NoError(t, err)
-			require.Contains(t, endpoints, profilingEndpoint{host: testCase.host, port: testCase.port})
+			require.Contains(t, endpoints, profilingEndpoint{Host: testCase.host, Port: testCase.port})
 			if testCase.servicePort != 0 {
-				require.NotContains(t, endpoints, profilingEndpoint{host: testCase.host, port: testCase.servicePort})
+				require.NotContains(t, endpoints, profilingEndpoint{Host: testCase.host, Port: testCase.servicePort})
 			}
 			if testCase.kind == model.NodeKindPD {
-				require.Contains(t, endpoints, profilingEndpoint{host: "::1", port: 2379})
-				require.NotContains(t, endpoints, profilingEndpoint{host: "alternate.local", port: 2379})
+				require.Contains(t, endpoints, profilingEndpoint{Host: "::1", Port: 2379})
+				require.NotContains(t, endpoints, profilingEndpoint{Host: "alternate.local", Port: 2379})
 			}
 			if testCase.kind == model.NodeKindTiKV {
-				require.NotContains(t, endpoints, profilingEndpoint{host: "status.kv.local", port: 20180})
-				require.NotContains(t, endpoints, profilingEndpoint{host: "flash.local", port: 20292})
+				require.NotContains(t, endpoints, profilingEndpoint{Host: "status.kv.local", Port: 20180})
+				require.NotContains(t, endpoints, profilingEndpoint{Host: "flash.local", Port: 20292})
 			}
+			logEndpoints, err := utils.FetchDiagnosticTopology(context.Background(), service.params.PDClient, service.params.EtcdClient, testCase.kind, false)
+			require.NoError(t, err)
+			logPort := testCase.port
+			if testCase.kind == model.NodeKindTiKV || testCase.kind == model.NodeKindTiFlash {
+				logPort = testCase.servicePort
+				require.NotContains(t, logEndpoints, profilingEndpoint{Host: testCase.host, Port: testCase.port})
+			}
+			require.Contains(t, logEndpoints, profilingEndpoint{Host: testCase.host, Port: logPort})
 		})
 	}
 }

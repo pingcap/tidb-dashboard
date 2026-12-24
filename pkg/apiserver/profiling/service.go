@@ -4,6 +4,7 @@ package profiling
 
 import (
 	"context"
+	"net/http"
 	"sync"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 	"github.com/pingcap/tidb-dashboard/pkg/dbstore"
 	"github.com/pingcap/tidb-dashboard/pkg/pd"
+	"github.com/pingcap/tidb-dashboard/util/rest"
 )
 
 const (
@@ -134,7 +136,10 @@ func (s *Service) serviceLoop(ctx context.Context) {
 				_, _ = s.exclusiveExecute(ctx, req)
 			}
 		case session := <-s.sessionCh:
-			if ctx.Err() != nil {
+			if err := ctx.Err(); err != nil {
+				session.err = ErrIgnoredRequest.Wrap(err, "profiling service is stopping; retry when it is available").
+					WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable))
+				close(session.ch)
 				return
 			}
 			s.handleRequest(ctx, session, dc)
@@ -144,6 +149,11 @@ func (s *Service) serviceLoop(ctx context.Context) {
 
 func (s *Service) handleRequest(ctx context.Context, session *StartRequestSession, dc *config.DynamicConfig) {
 	defer close(session.ch)
+	if dc == nil {
+		session.err = ErrIgnoredRequest.New("profiling configuration is not ready; retry when it is available").
+			WithProperty(rest.HTTPCodeProperty(http.StatusServiceUnavailable))
+		return
+	}
 	if dc.Profiling.AutoCollectionDurationSecs > 0 {
 		session.err = ErrIgnoredRequest.New("automatic collection is enabled")
 		log.Warn("request is ignored", zap.Error(session.err))

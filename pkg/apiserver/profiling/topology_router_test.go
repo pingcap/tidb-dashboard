@@ -40,12 +40,14 @@ func TestManualProfilingRejectsUnknownTargetBeforeEnqueue(t *testing.T) {
 
 func TestManualProfilingEnqueuesAfterTopologyLookup(t *testing.T) {
 	testCases := []struct {
-		name   string
-		status int
-		body   string
+		name       string
+		status     int
+		body       string
+		wantStatus int
 	}{
-		{name: "known target", status: http.StatusOK, body: `{"members":[{"client_urls":["http://pd.local:2379"]}]}`},
-		{name: "lookup failure", status: http.StatusServiceUnavailable, body: "unavailable"},
+		{name: "known target", status: http.StatusOK, body: `{"members":[{"client_urls":["http://pd.local:2379"]}]}`, wantStatus: http.StatusOK},
+		{name: "lookup failure", status: http.StatusServiceUnavailable, body: "unavailable", wantStatus: http.StatusOK},
+		{name: "empty topology", status: http.StatusOK, body: `{"members":[]}`, wantStatus: http.StatusBadRequest},
 	}
 	for _, testCase := range testCases {
 		t.Run(testCase.name, func(t *testing.T) {
@@ -75,9 +77,44 @@ func TestManualProfilingEnqueuesAfterTopologyLookup(t *testing.T) {
 			router.ServeHTTP(response, request)
 			cancel()
 			<-finished
-			require.Equal(t, http.StatusOK, response.Code)
-			require.Contains(t, response.Body.String(), `"id":42`)
+			require.Equal(t, testCase.wantStatus, response.Code)
+			if testCase.wantStatus == http.StatusOK {
+				require.Contains(t, response.Body.String(), `"id":42`)
+			} else {
+				require.Empty(t, service.sessionCh)
+			}
 		})
+	}
+}
+
+func TestManualProfilingBeforeFirstConfig(t *testing.T) {
+	service := newProfilingTopologyService(t, func(writer http.ResponseWriter, _ *http.Request) {
+		_, _ = writer.Write([]byte(`{"members":[{"client_urls":["http://pd.local:2379"]}]}`))
+	})
+	service.params.ConfigManager = &config.DynamicConfigManager{}
+	service.sessionCh = make(chan *StartRequestSession, 1)
+	ctx, cancel := context.WithCancel(context.Background())
+	service.lifecycleCtx = ctx
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		service.serviceLoop(ctx)
+	}()
+	defer func() {
+		cancel()
+		<-loopDone
+	}()
+
+	// The loop must stay alive after rejecting a request without configuration.
+	for range 2 {
+		finished, response := serveManualProfilingRequest(service, ctx)
+		select {
+		case <-finished:
+			require.Equal(t, http.StatusServiceUnavailable, response.Code, response.Body.String())
+			require.Contains(t, response.Body.String(), "configuration is not ready")
+		case <-time.After(Timeout):
+			t.Fatal("request was not notified while awaiting the first configuration")
+		}
 	}
 }
 
@@ -178,7 +215,7 @@ func TestProfilingServiceLoopLeavesRequestQueueOpen(t *testing.T) {
 			sessionCh: make(chan *StartRequestSession, 1),
 		}
 		if queuedRequest {
-			service.sessionCh <- &StartRequestSession{}
+			service.sessionCh <- &StartRequestSession{ch: make(chan struct{})}
 		}
 		service.serviceLoop(ctx)
 		select {
@@ -187,6 +224,54 @@ func TestProfilingServiceLoopLeavesRequestQueueOpen(t *testing.T) {
 		default:
 		}
 	}
+}
+
+type cancelOnSessionCheckContext struct {
+	context.Context
+	cancel context.CancelFunc
+}
+
+func (ctx cancelOnSessionCheckContext) Err() error {
+	ctx.cancel()
+	return ctx.Context.Err()
+}
+
+func TestProfilingServiceLoopCompletesReceivedRequestOnServiceStop(test *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	session := &StartRequestSession{ch: make(chan struct{})}
+	pendingSession := &StartRequestSession{ch: make(chan struct{})}
+	service := &Service{
+		params:    ServiceParams{ConfigManager: &config.DynamicConfigManager{}},
+		sessionCh: make(chan *StartRequestSession, 2),
+	}
+	service.sessionCh <- session
+	service.sessionCh <- pendingSession
+	service.serviceLoop(cancelOnSessionCheckContext{Context: ctx, cancel: cancel})
+	require.Len(test, service.sessionCh, 1)
+	require.Same(test, pendingSession, <-service.sessionCh)
+	select {
+	case <-pendingSession.ch:
+		test.Fatal("unreceived request was completed during service shutdown")
+	default:
+	}
+	require.NoError(test, pendingSession.err)
+	select {
+	case _, open := <-session.ch:
+		require.False(test, open)
+	default:
+		test.Fatal("received request was not notified when the service stopped")
+	}
+	require.ErrorContains(test, session.err, "profiling service is stopping")
+	require.ErrorContains(test, session.err, context.Canceled.Error())
+	require.Nil(test, session.taskGroup)
+	router := gin.New()
+	router.Use(rest.ErrorHandlerFn())
+	router.GET("/result", func(request *gin.Context) { rest.Error(request, session.err) })
+	response := httptest.NewRecorder()
+	router.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/result", nil))
+	require.Equal(test, http.StatusServiceUnavailable, response.Code)
+	require.Contains(test, response.Body.String(), "api.profiling.ignored_request")
 }
 
 func serveManualProfilingRequest(service *Service, ctx context.Context) (<-chan struct{}, *httptest.ResponseRecorder) {

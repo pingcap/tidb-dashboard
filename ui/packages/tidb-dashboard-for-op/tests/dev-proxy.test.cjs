@@ -1,11 +1,13 @@
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
+const { once } = require('node:events')
 const http = require('node:http')
 const { join } = require('node:path')
 const test = require('node:test')
 const { runInNewContext } = require('node:vm')
 const { transformSync } = require('esbuild')
-const { createDevMiddleware } = require('../dev-middleware')
+const liveServer = require('live-server')
+const { createDevServerParams } = require('../dev-middleware')
 
 function loadApiPath(prefix, mode) {
   const source = readFileSync(
@@ -42,7 +44,17 @@ test('API paths stay relative in development and production', () => {
 })
 
 test('production does not install a development proxy', () => {
-  assert.deepEqual(createDevMiddleware(false, 'http://backend.example'), [])
+  assert.equal(createDevServerParams(false, {}, 'dist'), undefined)
+})
+
+test('development server accepts an explicit listen address', () => {
+  const params = createDevServerParams(
+    true,
+    { PORT: '3001', DASHBOARD_DEV_HOST: '0.0.0.0' },
+    'dist'
+  )
+  assert.equal(params.host, '0.0.0.0')
+  assert.deepEqual(params.proxy, [['/dashboard', 'http://127.0.0.1:3001']])
 })
 
 async function serve(context, handler) {
@@ -51,7 +63,31 @@ async function serve(context, handler) {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolve)
   })
-  context.after(() => new Promise((resolve) => server.close(resolve)))
+  context.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  return `http://127.0.0.1:${server.address().port}`
+}
+
+async function serveProxy(context, backend) {
+  const params = createDevServerParams(
+    true,
+    { PORT: 0, REACT_APP_DASHBOARD_API_URL: backend },
+    join(__dirname, '../public')
+  )
+  const server = liveServer.start({
+    ...params,
+    open: false,
+    watch: [],
+    logLevel: 0
+  })
+  context.after(() => {
+    liveServer.shutdown()
+    server.closeAllConnections()
+  })
+  await once(server, 'listening')
+  assert.equal(server.address().address, '127.0.0.1')
   return `http://127.0.0.1:${server.address().port}`
 }
 
@@ -90,19 +126,7 @@ test('development proxy preserves API requests and local report pages', async (c
       res.end('{"ok":true}')
     })
   })
-  const middleware = createDevMiddleware(true, backend)
-  const frontend = await serve(context, (req, res) => {
-    req.originalUrl = req.url
-    let index = 0
-    function next() {
-      if (index < middleware.length) {
-        middleware[index++](req, res, next)
-      } else {
-        res.end(`local:${req.url}`)
-      }
-    }
-    next()
-  })
+  const frontend = await serveProxy(context, backend)
 
   const response = await request(frontend, '/dashboard/api/test?limit=2', {
     method: 'POST',
@@ -131,10 +155,54 @@ test('development proxy preserves API requests and local report pages', async (c
   )
   const report = await request(
     frontend,
-    '/dashboard/api/diagnose/reports/report-id/detail'
+    '/dashboard/api/diagnose/reports/report-id/detail?token=test'
   )
-  assert.equal(report.body, 'local:/diagnoseReport.html')
-  const asset = await request(frontend, '/dashboardApp.js')
-  assert.equal(asset.body, 'local:/dashboardApp.js')
+  assert.equal(report.status, 200)
+  assert.match(report.body, /diagnoseReport\.js/)
+  const asset = await request(frontend, '/index.html')
+  assert.equal(asset.status, 200)
+  assert.match(asset.body, /dashboardApp\.js/)
   assert.equal(received.length, 2)
 })
+
+test(
+  'disconnect while waiting for a response closes the upstream request',
+  { timeout: 5000 },
+  async (context) => {
+    const received = Promise.withResolvers()
+    const backend = await serve(context, (req, res) => {
+      req.on('end', () => received.resolve(res))
+      req.resume()
+    })
+    const frontend = await serveProxy(context, backend)
+    const client = http.request(frontend + '/dashboard/api/test', {
+      method: 'POST'
+    })
+    client.on('error', (err) => assert.equal(err.code, 'ECONNRESET'))
+    client.end('request body')
+
+    const upstream = await received.promise
+    const closed = once(upstream, 'close')
+    client.destroy()
+    await closed
+    assert.equal(upstream.writableFinished, false)
+  }
+)
+
+test(
+  'cancelling a download closes the upstream stream',
+  { timeout: 5000 },
+  async (context) => {
+    const closed = Promise.withResolvers()
+    const backend = await serve(context, (_req, res) => {
+      res.once('close', () => closed.resolve(res.writableFinished))
+      res.write('first chunk')
+    })
+    const frontend = await serveProxy(context, backend)
+    const client = http.get(frontend + '/dashboard/api/logs/download')
+    const [response] = await once(client, 'response')
+    await once(response, 'data')
+    response.destroy()
+    assert.equal(await closed.promise, false)
+  }
+)

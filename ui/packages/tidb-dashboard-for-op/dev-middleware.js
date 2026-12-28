@@ -44,6 +44,12 @@ function createDevMiddleware(target) {
           }
           if (res.destroyed) cancel()
           else res.once('close', cancel)
+        },
+        onProxyRes(proxyRes, _req, res) {
+          // Propagate an incomplete download without signaling a successful end.
+          proxyRes.once('close', () => {
+            if (!proxyRes.complete) res.destroy()
+          })
         }
       }
     )

@@ -3,6 +3,7 @@ const { readFileSync } = require('node:fs')
 const { once } = require('node:events')
 const http = require('node:http')
 const { join } = require('node:path')
+const { finished } = require('node:stream/promises')
 const test = require('node:test')
 const { runInNewContext } = require('node:vm')
 const { transformSync } = require('esbuild')
@@ -204,5 +205,45 @@ test(
     await once(response, 'data')
     response.destroy()
     assert.equal(await closed.promise, false)
+  }
+)
+
+for (const framing of ['chunked', 'fixed-length']) {
+  test(
+    `proxy closes the client connection on a truncated ${framing} response`,
+    { timeout: 5000 },
+    async (context) => {
+      let upstream
+      const backend = await serve(context, (_req, res) => {
+        upstream = res
+        if (framing === 'fixed-length') res.setHeader('Content-Length', 1024)
+        res.write('first chunk')
+      })
+      const frontend = await serveProxy(context, backend)
+      const client = http.get(frontend + '/dashboard/api/logs/download')
+      const [response] = await once(client, 'response')
+
+      // Wait until the proxy has actually forwarded part of the response.
+      await once(response, 'data')
+      const done = finished(response)
+      upstream.destroy()
+      await assert.rejects(done, { code: 'ECONNRESET' })
+      assert.equal(response.complete, false)
+    }
+  )
+}
+
+test(
+  'proxy delivers a complete streamed response',
+  { timeout: 5000 },
+  async (context) => {
+    const backend = await serve(context, (_req, res) => {
+      res.write('first chunk')
+      res.end(' and last chunk')
+    })
+    const frontend = await serveProxy(context, backend)
+    const response = await request(frontend, '/dashboard/api/logs/download')
+    assert.equal(response.status, 200)
+    assert.equal(response.body, 'first chunk and last chunk')
   }
 )

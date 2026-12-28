@@ -5,7 +5,7 @@ const chalk = require('chalk')
 const { watch } = require('chokidar')
 
 const { start } = require('live-server')
-const { createProxyMiddleware } = require('http-proxy-middleware')
+const { createDevMiddleware } = require('./dev-middleware')
 
 const { build } = require('esbuild')
 const postCssPlugin = require('@baurine/esbuild-plugin-postcss3')
@@ -34,18 +34,7 @@ const devServerParams = {
   // Set base URL
   // https://github.com/tapio/live-server/issues/287 - How can I serve from a base URL?
   proxy: [['/dashboard', `http://127.0.0.1:${devServerPort}`]],
-  middleware: isDev && [
-    function (req, _res, next) {
-      if (/\/dashboard\/api\/diagnose\/reports\/\S+\/detail/.test(req.url)) {
-        req.url = '/diagnoseReport.html'
-      }
-      next()
-    },
-    createProxyMiddleware('/dashboard/api/diagnose/reports/*/data.js', {
-      target: dashboardApiPrefix,
-      changeOrigin: true
-    })
-  ]
+  middleware: createDevMiddleware(isDev, dashboardApiPrefix)
 }
 
 function genDefine() {

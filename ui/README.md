@@ -24,6 +24,18 @@
 >
 > Before starting `pnpm dev:clinic-op` and `pnpm dev:clinic-cloud`, you need to start clinic ui.
 
+The OP frontend uses same-origin API URLs in both development and production.
+For `pnpm dev:op`, the development server forwards `/dashboard/api` requests to
+`REACT_APP_DASHBOARD_API_URL` (default: `http://127.0.0.1:12333`). This variable
+selects the proxy's backend, not a browser-facing API origin. Diagnostic report
+pages are still served locally, while their data requests use the proxy.
+The development proxy is not included in production assets. Production reverse
+proxies should serve the UI and API under the same origin and configured public
+path prefix; the Dashboard API does not grant cross-origin browser access.
+
+Run the focused development-proxy tests with
+`node --test packages/tidb-dashboard-for-op/tests/dev-proxy.test.cjs` from `ui/`.
+
 ### Build
 
 1. `pnpm i`

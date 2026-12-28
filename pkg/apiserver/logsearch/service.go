@@ -86,13 +86,13 @@ func RegisterRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
 		endpoint.Use(auth.MWAuthRequired())
 		{
 			endpoint.GET("/download/acquire_token", s.GetDownloadToken)
-			endpoint.PUT("/taskgroup", s.CreateTaskGroup)
+			endpoint.PUT("/taskgroup", auth.MWRequireWritePriv(), s.CreateTaskGroup)
 			endpoint.GET("/taskgroups", s.GetAllTaskGroups)
 			endpoint.GET("/taskgroups/:id", s.GetTaskGroup)
 			endpoint.GET("/taskgroups/:id/preview", s.GetTaskGroupPreview)
-			endpoint.POST("/taskgroups/:id/retry", s.RetryTask)
-			endpoint.POST("/taskgroups/:id/cancel", s.CancelTask)
-			endpoint.DELETE("/taskgroups/:id", s.DeleteTaskGroup)
+			endpoint.POST("/taskgroups/:id/retry", auth.MWRequireWritePriv(), s.RetryTask)
+			endpoint.POST("/taskgroups/:id/cancel", auth.MWRequireWritePriv(), s.CancelTask)
+			endpoint.DELETE("/taskgroups/:id", auth.MWRequireWritePriv(), s.DeleteTaskGroup)
 		}
 	}
 }

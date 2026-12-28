@@ -1,3 +1,4 @@
+const { STATUS_CODES } = require('node:http')
 const { format } = require('node:url')
 const { createProxyMiddleware } = require('http-proxy-middleware')
 
@@ -23,6 +24,24 @@ function createDevServerParams(isDev, env, root) {
   }
 }
 
+function failResponse(res, status) {
+  if (res.destroyed || res.writableEnded) return
+  if (res.headersSent) {
+    // Ending a partial download normally would mark it as complete.
+    res.destroy()
+    return
+  }
+
+  // http-proxy can copy upstream headers before the first body byte is sent.
+  for (const name of res.getHeaderNames()) res.removeHeader(name)
+  const message = STATUS_CODES[status]
+  res.writeHead(status, message, {
+    'Content-Type': 'text/plain; charset=utf-8',
+    'Content-Length': Buffer.byteLength(message)
+  })
+  res.end(message)
+}
+
 function createDevMiddleware(target) {
   return [
     function (req, _res, next) {
@@ -45,10 +64,24 @@ function createDevMiddleware(target) {
           if (res.destroyed) cancel()
           else res.once('close', cancel)
         },
+        onError(err, _req, res) {
+          if (!res) throw err
+          // Preserve the gateway errors returned by http-proxy-middleware.
+          const unavailable = [
+            'ECONNRESET',
+            'ENOTFOUND',
+            'ECONNREFUSED',
+            'ETIMEDOUT'
+          ]
+          failResponse(res, unavailable.includes(err.code) ? 504 : 502)
+        },
         onProxyRes(proxyRes, _req, res) {
-          // Propagate an incomplete download without signaling a successful end.
+          // Let the client connection use its own lifetime for chunked streams.
+          if (proxyRes.headers['transfer-encoding'] === 'chunked') {
+            delete proxyRes.headers.connection
+          }
           proxyRes.once('close', () => {
-            if (!proxyRes.complete) res.destroy()
+            if (!proxyRes.complete) failResponse(res, 502)
           })
         }
       }

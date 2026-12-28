@@ -209,29 +209,90 @@ test(
 )
 
 for (const framing of ['chunked', 'fixed-length']) {
-  test(
-    `proxy closes the client connection on a truncated ${framing} response`,
-    { timeout: 5000 },
-    async (context) => {
-      let upstream
-      const backend = await serve(context, (_req, res) => {
-        upstream = res
-        if (framing === 'fixed-length') res.setHeader('Content-Length', 1024)
-        res.write('first chunk')
-      })
-      const frontend = await serveProxy(context, backend)
-      const client = http.get(frontend + '/dashboard/api/logs/download')
-      const [response] = await once(client, 'response')
+  for (const disconnect of ['close', 'reset']) {
+    test(
+      `upstream ${disconnect} interrupts a partial ${framing} download`,
+      { timeout: 5000 },
+      async (context) => {
+        let upstream
+        const backend = await serve(context, (_req, res) => {
+          upstream = res
+          if (framing === 'fixed-length') res.setHeader('Content-Length', 1024)
+          res.write('first chunk')
+        })
+        const frontend = await serveProxy(context, backend)
+        const client = http.get(frontend + '/dashboard/api/logs/download')
+        const [response] = await once(client, 'response')
+        const chunks = []
+        response.on('data', (chunk) => chunks.push(chunk))
+        // Trigger the disconnect only after the proxy has forwarded data.
+        await once(response, 'data')
+        const done = finished(response)
+        if (disconnect === 'reset') upstream.socket.resetAndDestroy()
+        else upstream.destroy()
 
-      // Wait until the proxy has actually forwarded part of the response.
-      await once(response, 'data')
-      const done = finished(response)
-      upstream.destroy()
-      await assert.rejects(done, { code: 'ECONNRESET' })
-      assert.equal(response.complete, false)
-    }
-  )
+        await assert.rejects(done, { code: 'ECONNRESET' })
+        assert.equal(response.complete, false)
+        assert.equal(Buffer.concat(chunks).toString(), 'first chunk')
+      }
+    )
+  }
 }
+
+test(
+  'a reset before response headers returns a gateway error',
+  { timeout: 5000 },
+  async (context) => {
+    const backend = await serve(context, (_req, res) =>
+      res.socket.resetAndDestroy()
+    )
+    const frontend = await serveProxy(context, backend)
+    const response = await request(frontend, '/dashboard/api/test')
+    assert.equal(response.status, 504)
+    assert.equal(response.body, 'Gateway Timeout')
+  }
+)
+
+test(
+  'a gateway error does not inherit the download headers',
+  { timeout: 5000 },
+  async (context) => {
+    const backend = await serve(context, (_req, res) => {
+      res.writeHead(200, {
+        'Content-Disposition': 'attachment; filename="logs.zip"',
+        'Content-Length': 1024,
+        'Content-Encoding': 'gzip'
+      })
+      res.flushHeaders()
+      res.socket.end()
+    })
+    const frontend = await serveProxy(context, backend)
+    const response = await request(frontend, '/dashboard/api/logs/download')
+    assert.equal(response.status, 502)
+    assert.equal(response.headers['content-disposition'], undefined)
+    assert.equal(response.headers['content-encoding'], undefined)
+    assert.equal(response.body, 'Bad Gateway')
+  }
+)
+
+test(
+  'fetch rejects a truncated chunked response',
+  { timeout: 5000 },
+  async (context) => {
+    let upstream
+    const backend = await serve(context, (_req, res) => {
+      upstream = res
+      res.write('first chunk')
+    })
+    const frontend = await serveProxy(context, backend)
+    const response = await fetch(frontend + '/dashboard/api/logs/download')
+    const reader = response.body.getReader()
+    const first = await reader.read()
+    assert.equal(first.done, false)
+    upstream.destroy()
+    await assert.rejects(reader.read(), TypeError)
+  }
+)
 
 test(
   'proxy delivers a complete streamed response',

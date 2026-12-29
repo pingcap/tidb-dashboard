@@ -81,7 +81,7 @@ user_profile:
       copied: Copied
   revoke_modal:
     title: Are you sure you want to revoke all authorization codes?
-    content: After revoking, all authorization codes that are authorized before can't be used to login again, and this action can't undo.
+    content: After revoking, all previously generated authorization codes and existing shared sessions will be invalidated. Regular sign-in sessions are not affected. This action cannot be undone.
     ok: Revoke
     cancel: Cancel
     success_message: Revoke authorization codes successfully!

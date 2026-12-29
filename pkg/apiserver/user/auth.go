@@ -120,8 +120,14 @@ func NewAuthService(featureFlags *featureflag.Registry) *AuthService {
 			}
 			u, err := service.authForm(form)
 			if err != nil {
+				name := ""
+				if form.Type == utils.AuthTypeSQL {
+					name = form.Username
+				}
+				c.Set(auditLoginKey, newAuditIdentity(form.Type, name))
 				return nil, errorx.Decorate(err, "authenticate failed")
 			}
+			c.Set(auditLoginKey, newAuditIdentity(u.AuthFrom, u.DisplayName))
 			// TODO: uncomment it after thinking clearly
 			// if form.Type == 0 {
 			// 	// generate new rsa key pair for each sql auth login
@@ -250,8 +256,14 @@ func (s *AuthService) authForm(f AuthenticateForm) (*utils.SessionUser, error) {
 func registerRouter(r *gin.RouterGroup, s *AuthService) {
 	endpoint := r.Group("/user")
 	endpoint.GET("/login_info", s.GetLoginInfoHandler)
-	endpoint.POST("/login", s.LoginHandler)
+	endpoint.POST("/login", AuditAction("login"), SensitiveResponse, s.LoginHandler)
 	endpoint.GET("/sign_out_info", s.MWAuthRequired(), s.getSignOutInfoHandler)
+}
+
+// SensitiveResponse limits caching and referrer information for credential responses.
+func SensitiveResponse(c *gin.Context) {
+	c.Header("Cache-Control", "no-store")
+	c.Header("Referrer-Policy", "no-referrer")
 }
 
 // MWAuthRequired creates a middleware that verifies the authentication token (JWT) in the request. If the token

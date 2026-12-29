@@ -6,7 +6,6 @@ TiDB Dashboard is a Web UI for monitoring, diagnosing and managing the TiDB clus
 
 ## Documentation
 
-- [Configure NG Monitoring access before upgrading](docs/security/ngm-proxy.md)
 - [Product User Manual (English)](https://docs.pingcap.com/tidb/stable/dashboard-intro)
 - [Product User Manual (Chinese)](https://docs.pingcap.com/zh/tidb/stable/dashboard-intro)
 - [FAQ (English)](https://docs.pingcap.com/tidb/stable/dashboard-faq)

@@ -3,9 +3,12 @@
 package utils
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -46,8 +49,8 @@ const (
 
 type ngmTarget struct {
 	address            string
-	secure             bool
 	dashboardAuthToken string
+	configWrite        string
 }
 
 type ngmTargetCacheEntity struct {
@@ -57,30 +60,21 @@ type ngmTargetCacheEntity struct {
 }
 
 type NgmProxy struct {
-	lifecycleCtx        context.Context
-	etcdClient          *clientv3.Client
-	ngmReqGroup         singleflight.Group
-	ngmTargetCache      atomic.Value
-	timeout             time.Duration
-	policy              ngmPolicy
-	read, write, legacy *http.Transport
+	lifecycleCtx   context.Context
+	etcdClient     *clientv3.Client
+	ngmReqGroup    singleflight.Group
+	ngmTargetCache atomic.Value
+	timeout        time.Duration
 }
 
 func NewNgmProxy(lc fx.Lifecycle, etcdClient *clientv3.Client, config *config.Config) (*NgmProxy, error) {
-	ctx, cancel := context.WithCancel(context.Background())
 	s := &NgmProxy{
-		lifecycleCtx: ctx,
-		etcdClient:   etcdClient,
-		timeout:      time.Duration(config.NgmTimeout) * time.Second,
-	}
-	if err := s.configure(config.NgmConfigFile); err != nil {
-		// A broken optional service must not take down PD.
-		log.Error("NGM proxy disabled: invalid configuration", zap.Error(err))
+		etcdClient: etcdClient,
+		timeout:    time.Duration(config.NgmTimeout) * time.Second,
 	}
 	lc.Append(fx.Hook{
-		OnStop: func(context.Context) error {
-			cancel()
-			s.closeIdle()
+		OnStart: func(ctx context.Context) error {
+			s.lifecycleCtx = ctx
 			return nil
 		},
 	})
@@ -147,11 +141,6 @@ func auditActor(u *SessionUser) (string, bool) {
 	return actor, true
 }
 
-func (n *NgmProxy) Available() bool {
-	_, err := n.getNgmTargetFromCache()
-	return err == nil
-}
-
 func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		write := c.Request.Method == http.MethodPost
@@ -169,49 +158,83 @@ func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 				c.AbortWithStatus(http.StatusUnsupportedMediaType)
 				return
 			}
-		} else if c.Request.Method != http.MethodGet {
-			c.AbortWithStatus(http.StatusMethodNotAllowed)
-			return
 		}
 		target, err := n.getNgmTargetFromCache()
 		if err != nil {
 			rest.Error(c, err)
 			return
 		}
-		transport := n.legacy
-		scheme := "http"
-		if target.secure {
-			scheme = "https"
-			transport = n.read
-			if write {
-				transport = n.write
-			}
-		} else if !time.Now().Before(n.policy.Until) {
-			c.AbortWithStatus(http.StatusBadGateway)
-			return
-		}
-		if transport == nil {
-			c.AbortWithStatus(http.StatusBadGateway)
-			return
-		}
-		endpoint := &url.URL{Scheme: scheme, Host: target.address}
-		proxy := httputil.ReverseProxy{
-			Transport: transport, ModifyResponse: n.modifyNgmResponse,
-			Rewrite: func(pr *httputil.ProxyRequest) {
-				pr.SetURL(endpoint)
-				pr.Out.URL.Path = targetPath
-				pr.Out.URL.RawPath = ""
-				pr.Out.URL.RawQuery = pr.In.URL.RawQuery
-				prepareNgmProxyRequest(pr.Out, target.dashboardAuthToken)
-				if write && target.secure {
-					pr.Out.Header.Set(actorHeader, actor)
-					pr.Out.Header.Set(requestHeader, id)
+
+		c.Request.URL.Path = targetPath
+		prepareNgmProxyRequest(c.Request, target.dashboardAuthToken)
+
+		if write {
+			if target.configWrite != "" {
+				if target.configWrite != "grant-v1" || target.dashboardAuthToken == "" {
+					c.AbortWithStatus(http.StatusBadGateway)
+					return
 				}
-			},
+				body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+				if err != nil {
+					c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+					return
+				}
+				if err := n.grantConfigWrite(c.Request.Context(), target.dashboardAuthToken, id, actor, body); err != nil {
+					log.Warn("NGM configuration authorization unavailable", zap.String("request_id", id))
+					c.AbortWithStatus(http.StatusServiceUnavailable)
+					return
+				}
+				c.Request.Body = io.NopCloser(bytes.NewReader(body))
+				c.Request.Header.Set(requestHeader, id)
+			}
+			c.Set("ngm.forwarded", true)
 		}
-		c.Set("ngm.forwarded", true)
+		ngmURL, _ := url.Parse(target.address)
+		proxy := httputil.NewSingleHostReverseProxy(ngmURL)
+		proxy.ModifyResponse = n.modifyNgmResponse
+		proxy.Transport = &http.Transport{
+			Proxy: http.ProxyFromEnvironment,
+			DialContext: defaultTransportDialContext(&net.Dialer{
+				Timeout:   n.timeout,
+				KeepAlive: n.timeout,
+			}),
+			ForceAttemptHTTP2:     true,
+			MaxIdleConns:          100,
+			IdleConnTimeout:       90 * time.Second,
+			TLSHandshakeTimeout:   10 * time.Second,
+			ExpectContinueTimeout: 1 * time.Second,
+		}
+		if c.Request.Method == http.MethodGet && target.dashboardAuthToken != "" {
+			proxy.Transport = refreshReadToken{proxy.Transport, target, func() (ngmTarget, error) {
+				n.ngmTargetCache.Store(&ngmTargetCacheEntity{})
+				return n.getNgmTargetFromCache()
+			}}
+		}
 		proxy.ServeHTTP(c.Writer, c.Request)
 	}
+}
+
+// A restart can change the token while the same endpoint is still cached.
+// Retry once, only for a bodyless read against that same instance.
+type refreshReadToken struct {
+	http.RoundTripper
+	target  ngmTarget
+	refresh func() (ngmTarget, error)
+}
+
+func (t refreshReadToken) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.RoundTripper.RoundTrip(req)
+	if err != nil || resp.StatusCode != http.StatusUnauthorized || req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
+		return resp, err
+	}
+	fresh, err := t.refresh()
+	if err != nil || fresh.address != t.target.address || fresh.dashboardAuthToken == "" || fresh.dashboardAuthToken == t.target.dashboardAuthToken {
+		return resp, nil
+	}
+	_ = resp.Body.Close()
+	retry := req.Clone(req.Context())
+	retry.Header.Set(ngmDashboardAuthHeader, fresh.dashboardAuthToken)
+	return t.RoundTripper.RoundTrip(retry)
 }
 
 func (n *NgmProxy) modifyNgmResponse(response *http.Response) error {
@@ -219,7 +242,6 @@ func (n *NgmProxy) modifyNgmResponse(response *http.Response) error {
 		// A restarted ng-monitoring instance advertises a new token. Expire
 		// the cached target so the next request immediately refreshes it.
 		n.ngmTargetCache.Store(&ngmTargetCacheEntity{})
-		n.closeIdle()
 
 		// Do not expose an internal authentication failure as a Dashboard
 		// authentication failure, which may cause clients to log users out.
@@ -227,6 +249,20 @@ func (n *NgmProxy) modifyNgmResponse(response *http.Response) error {
 		response.Status = fmt.Sprintf("%d %s", http.StatusBadGateway, http.StatusText(http.StatusBadGateway))
 	}
 	return nil
+}
+
+// Only a configuration POST to an upgraded NGM needs this short-lived grant.
+// NGM consumes it with an atomic delete. A failed forward leaves no durable key.
+func (n *NgmProxy) grantConfigWrite(ctx context.Context, token, id, actor string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lease, err := n.etcdClient.Grant(ctx, 30)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("/ng-monitoring/config-writes/%x", sha256.Sum256([]byte(token+"\n"+id+"\n"+string(body))))
+	_, err = n.etcdClient.Put(ctx, key, actor, clientv3.WithLease(lease.ID))
+	return err
 }
 
 func prepareNgmProxyRequest(request *http.Request, token string) {
@@ -251,15 +287,12 @@ func (n *NgmProxy) getNgmTargetFromCache() (ngmTarget, error) {
 		// Check whether cache is valid, and use the cache if possible.
 		if v := n.ngmTargetCache.Load(); v != nil {
 			entity := v.(*ngmTargetCacheEntity)
-			if entity.cacheAt.Add(ngmCacheTTL).After(time.Now()) && (entity.err != nil || entity.target.secure || time.Now().Before(n.policy.Until)) {
+			if entity.cacheAt.Add(ngmCacheTTL).After(time.Now()) {
 				return entity.target, entity.err
 			}
 		}
 
 		target, err := n.resolveNgmTarget()
-		if prev := n.ngmTargetCache.Load(); prev != nil && prev.(*ngmTargetCacheEntity).target != target {
-			n.closeIdle()
-		}
 
 		n.ngmTargetCache.Store(&ngmTargetCacheEntity{
 			target:  target,
@@ -277,15 +310,17 @@ func (n *NgmProxy) getNgmTargetFromCache() (ngmTarget, error) {
 }
 
 func (n *NgmProxy) resolveNgmTarget() (ngmTarget, error) {
-	if n.read == nil && n.legacy == nil {
-		return ngmTarget{}, ErrNgmNotStart.New("NgMonitoring access is not configured")
-	}
-	info, err := topology.FetchAllowedNgMonitoring(n.lifecycleCtx, n.etcdClient, n.allowed)
+	info, err := topology.FetchNgMonitoringTopologyInfo(n.lifecycleCtx, n.etcdClient)
 	if err == nil && info != nil && info.Address != "" {
 		return ngmTarget{
-			address: info.Address, secure: info.MTLS,
+			address:            fmt.Sprintf("http://%s", info.Address),
 			dashboardAuthToken: info.DashboardAuthToken,
+			configWrite:        info.ConfigWrite,
 		}, nil
 	}
 	return ngmTarget{}, ErrNgmNotStart.Wrap(err, "NgMonitoring component is not started")
+}
+
+func defaultTransportDialContext(dialer *net.Dialer) func(context.Context, string, string) (net.Conn, error) {
+	return dialer.DialContext
 }

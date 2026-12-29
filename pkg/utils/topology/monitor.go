@@ -3,16 +3,16 @@
 package topology
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
-	"net"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/pingcap/log"
 	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
+	"go.uber.org/zap"
 
 	"github.com/pingcap/tidb-dashboard/util/distro"
 )
@@ -55,19 +55,19 @@ const ngMonitoringKeyPrefix = "/topology/ng-monitoring/"
 const ngMonitoringDashboardAuthScheme = "token-v1"
 
 type NgMonitoringTopology struct {
-	MTLS               bool
 	Address            string
 	DashboardAuthToken string
+	ConfigWrite        string
 }
 
 type ngMonitoringServerInfo struct {
-	Transport     string                     `json:"dashboard_transport"`
 	DashboardAuth *ngMonitoringDashboardAuth `json:"dashboard_auth"`
 }
 
 type ngMonitoringDashboardAuth struct {
-	Scheme string `json:"scheme"`
-	Token  string `json:"token"`
+	ConfigWrite string `json:"config_write,omitempty"`
+	Scheme      string `json:"scheme"`
+	Token       string `json:"token"`
 }
 
 func FetchNgMonitoringTopology(ctx context.Context, etcdClient *clientv3.Client) (string, error) {
@@ -82,12 +82,6 @@ func FetchNgMonitoringTopology(ctx context.Context, etcdClient *clientv3.Client)
 // optional capabilities advertised by newer ng-monitoring versions. Keeping
 // FetchNgMonitoringTopology above preserves compatibility for existing callers.
 func FetchNgMonitoringTopologyInfo(ctx context.Context, etcdClient *clientv3.Client) (*NgMonitoringTopology, error) {
-	return FetchAllowedNgMonitoring(ctx, etcdClient, nil)
-}
-
-// FetchAllowedNgMonitoring selects a target allowed by the local transport
-// policy. The topology can advertise capabilities but cannot grant trust.
-func FetchAllowedNgMonitoring(ctx context.Context, etcdClient *clientv3.Client, allowed func(NgMonitoringTopology) bool) (*NgMonitoringTopology, error) {
 	ctx2, cancel := context.WithTimeout(ctx, defaultFetchTimeout)
 	defer cancel()
 
@@ -95,95 +89,83 @@ func FetchAllowedNgMonitoring(ctx context.Context, etcdClient *clientv3.Client, 
 	if err != nil {
 		return nil, ErrEtcdRequestFailed.Wrap(err, "failed to get key %s from %s etcd", ngMonitoringKeyPrefix, distro.R().PD)
 	}
-	return selectNgMonitoring(resp.Kvs, allowed)
+	return parseNgMonitoringTopology(resp.Kvs)
 }
 
 func parseNgMonitoringTopology(kvs []*mvccpb.KeyValue) (*NgMonitoringTopology, error) {
-	return selectNgMonitoring(kvs, nil)
-}
-
-// ValidNgMonitoringAddress keeps policy and discovery on the same host:port format.
-func ValidNgMonitoringAddress(address string) bool {
-	host, port, err := net.SplitHostPort(address)
-	number, portErr := strconv.ParseUint(port, 10, 16)
-	return err == nil && host != "" && !strings.ContainsAny(host, "/?#@% \t\r\n") && portErr == nil && number != 0
-}
-
-func selectNgMonitoring(kvs []*mvccpb.KeyValue, allowed func(NgMonitoringTopology) bool) (*NgMonitoringTopology, error) {
-	infos := make(map[string][]byte)
+	serverInfoByAddress := make(map[string]ngMonitoringServerInfo)
 	for _, kv := range kvs {
 		key := string(kv.Key)
-		if strings.HasPrefix(key, ngMonitoringKeyPrefix) && strings.HasSuffix(key, "/info") {
-			infos[strings.TrimSuffix(strings.TrimPrefix(key, ngMonitoringKeyPrefix), "/info")] = kv.Value
-		}
-	}
-	var best *NgMonitoringTopology
-	var invalid error
-	for _, kv := range kvs {
-		key := string(kv.Key)
-		if !strings.HasPrefix(key, ngMonitoringKeyPrefix) || !strings.HasSuffix(key, "/ttl") {
+		if !strings.HasPrefix(key, ngMonitoringKeyPrefix) {
 			continue
 		}
-		address := strings.TrimSuffix(strings.TrimPrefix(key, ngMonitoringKeyPrefix), "/ttl")
-		if !ValidNgMonitoringAddress(address) {
+		// RemainingKey looks like `ip:port/info` or `ip:port/ttl`.
+		remainingKey := key[len(ngMonitoringKeyPrefix):]
+		keyParts := strings.Split(remainingKey, "/")
+		if len(keyParts) != 2 {
+			log.Warn("Ignored invalid topology key", zap.String("component", "ng-monitoring"), zap.String("key", key))
 			continue
 		}
-		raw, hasInfo := infos[address]
-		var info ngMonitoringServerInfo
-		if hasInfo && (json.Unmarshal(raw, &info) != nil || bytes.Equal(bytes.TrimSpace(raw), []byte("null"))) {
-			invalid = ErrInvalidTopologyData.New("invalid NgMonitoring info")
-			continue
-		}
-		live, err := ngMonitoringAlive(kv)
-		if err != nil {
-			invalid = err
-			continue
-		}
-		if !live {
-			continue
-		}
-		target := NgMonitoringTopology{Address: address}
-		switch info.Transport {
-		case "mtls-v1":
-			if info.DashboardAuth != nil {
-				invalid = ErrInvalidTopologyData.New("mixed NgMonitoring credentials")
+		if keyParts[1] == "info" {
+			var info ngMonitoringServerInfo
+			if err := json.Unmarshal(kv.Value, &info); err != nil {
+				// Older versions did not consume this entry. Ignore malformed or
+				// unknown info to retain their address-only discovery behavior.
+				log.Warn("Ignored invalid NgMonitoring topology info entry",
+					zap.String("key", key),
+					zap.Error(err))
 				continue
 			}
-			target.MTLS = true
-		case "":
-			if auth := info.DashboardAuth; auth != nil {
-				if auth.Scheme != ngMonitoringDashboardAuthScheme || auth.Token == "" {
-					invalid = ErrInvalidTopologyData.New("unsupported or incomplete NgMonitoring dashboard authentication info")
-					continue
-				}
-				target.DashboardAuthToken = auth.Token
+			serverInfoByAddress[keyParts[0]] = info
+		}
+	}
+
+	for _, kv := range kvs {
+		key := string(kv.Key)
+		if !strings.HasPrefix(key, ngMonitoringKeyPrefix) {
+			continue
+		}
+		remainingKey := key[len(ngMonitoringKeyPrefix):]
+		keyParts := strings.Split(remainingKey, "/")
+		if len(keyParts) == 2 && keyParts[1] == "ttl" {
+			_, err := parseNgMontioringAliveness(kv.Value)
+			if err != nil {
+				log.Warn("Ignored invalid NgMonitoring topology TTL entry",
+					zap.String("key", key),
+					zap.String("value", string(kv.Value)),
+					zap.Error(err))
+				return nil, err
 			}
-		default:
-			invalid = ErrInvalidTopologyData.New("unsupported NgMonitoring transport")
-			continue
-		}
-		if allowed != nil && !allowed(target) {
-			continue
-		}
-		if best == nil || (target.MTLS && !best.MTLS) || (target.MTLS == best.MTLS && target.Address < best.Address) {
-			best = &target
+			// Currently ttl value is not refreshed periodically in the NgMonitoring side
+			// if !alive {
+			// 	log.Warn("Alive of NgMonitoring has expired, maybe local time in different hosts are not synchronized",
+			// 		zap.String("key", key),
+			// 		zap.String("value", string(kv.Value)))
+			// 	return "", ErrInstanceNotAlive.NewWithNoMessage()
+			// }
+			serverInfo := serverInfoByAddress[keyParts[0]]
+			var dashboardAuthToken, configWrite string
+			if serverInfo.DashboardAuth != nil {
+				if serverInfo.DashboardAuth.Scheme != ngMonitoringDashboardAuthScheme || serverInfo.DashboardAuth.Token == "" {
+					return nil, ErrInvalidTopologyData.New("unsupported or incomplete NgMonitoring dashboard authentication info")
+				}
+				dashboardAuthToken = serverInfo.DashboardAuth.Token
+				configWrite = serverInfo.DashboardAuth.ConfigWrite
+			}
+			return &NgMonitoringTopology{Address: keyParts[0], DashboardAuthToken: dashboardAuthToken, ConfigWrite: configWrite}, nil
 		}
 	}
-	if best != nil {
-		return best, nil
-	}
-	return nil, invalid
+	return nil, nil
 }
 
-// A leased key is present in this etcd snapshot until its lease expires.
-// Only unleased compatibility records need a local freshness check.
-func ngMonitoringAlive(kv *mvccpb.KeyValue) (bool, error) {
-	ns, err := strconv.ParseInt(string(kv.Value), 10, 64)
-	if err != nil || ns <= 0 {
-		return false, ErrInvalidTopologyData.New("invalid NgMonitoring TTL")
+func parseNgMontioringAliveness(value []byte) (bool, error) {
+	unixTimestampNano, err := strconv.ParseUint(string(value), 10, 64)
+	if err != nil {
+		return false, ErrInvalidTopologyData.Wrap(err, "NgMonitoring TTL info parse failed")
 	}
-	if kv.Lease != 0 {
-		return true, nil
+	t := time.Unix(0, int64(unixTimestampNano))
+	if time.Since(t) > time.Second*90 {
+		return false, nil
 	}
-	return time.Since(time.Unix(0, ns)).Abs() <= 90*time.Second, nil
+	return true, nil
 }

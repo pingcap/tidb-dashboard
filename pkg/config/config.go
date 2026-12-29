@@ -36,8 +36,7 @@ type Config struct {
 	DisableCustomPromAddr bool
 	FeatureVersion        string // assign the target TiDB version when running TiDB Dashboard as standalone mode
 
-	NgmConfigFile string // optional path shared by standalone and embedded Dashboard
-	NgmTimeout    int    // in seconds
+	NgmTimeout int // in seconds
 }
 
 func Default() *Config {

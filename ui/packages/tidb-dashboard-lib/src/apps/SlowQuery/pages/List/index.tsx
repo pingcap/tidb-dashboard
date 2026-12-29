@@ -57,6 +57,7 @@ import DownloadDBFileModal from './DownloadDBFileModal'
 
 import styles from './List.module.less'
 import { telemetry } from '../../utils/telemetry'
+import { shouldRefetchSlowQueryOnSubmit } from '../../utils/submit'
 
 const { Option } = Select
 
@@ -122,8 +123,6 @@ function useSlowqueryListData(visibleColumnKeys: IColumnKeys) {
   const { timeRange, dbs, order, digest, limit, ruGroups, term, showInternal } =
     useSlowQueryListUrlState()
 
-  const timeRangeValue = toTimeRangeValue(timeRange)
-
   const actualVisibleColumnKeys = useMemo(
     () => getSelectedFields(visibleColumnKeys, derivedFields).join(','),
     [visibleColumnKeys]
@@ -144,13 +143,14 @@ function useSlowqueryListData(visibleColumnKeys: IColumnKeys) {
       showInternal
     ],
     queryFn: () => {
+      const [beginTime, endTime] = toTimeRangeValue(timeRange)
       return ctx?.ds
         .slowQueryListGet(
-          timeRangeValue[0],
+          beginTime,
           dbs,
           order.type === 'desc',
           digest,
-          timeRangeValue[1],
+          endTime,
           actualVisibleColumnKeys,
           limit,
           order.col,
@@ -331,12 +331,17 @@ function List() {
 
   function handleFormSubmit(values: any) {
     telemetry.clickQueryButton()
-    const { term, digest } = values
-    setQueryParams({ term, digest })
-    setTimeout(() => {
-      // wrapped in setTimeout, to get the updated term and digest values
+    const { term: nextTerm, digest: nextDigest } = values
+    if (
+      shouldRefetchSlowQueryOnSubmit(
+        { term, digest },
+        { term: nextTerm, digest: nextDigest }
+      )
+    ) {
       refetchSlowQueryData()
-    })
+      return
+    }
+    setQueryParams({ term: nextTerm, digest: nextDigest })
   }
 
   const navigate = useNavigate()

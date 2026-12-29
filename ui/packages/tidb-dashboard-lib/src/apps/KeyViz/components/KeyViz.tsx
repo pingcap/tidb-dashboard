@@ -15,6 +15,7 @@ import './KeyViz.less'
 import { useChange } from '@lib/utils/useChange'
 import { isDistro } from '@lib/utils/distro'
 import { IKeyVizDataSource, KeyVizContext } from '../context'
+import { loadKeyVizConfig, shouldFetchKeyVizHeatmap } from '../utils/queryGate'
 
 // const CACHE_EXPRIE_SECS = 10
 
@@ -89,6 +90,9 @@ const KeyViz = () => {
   const [getBrightLevel, setBrightLevel] = useGetSet(1)
   const [getMetricType, setMetricType] = useGetSet<DataTag>('written_bytes')
   const [config, setConfig] = useState<ConfigKeyVisualConfig | null>(null)
+  const [configLoaded, setConfigLoaded] = useState(
+    () => ctx?.cfg?.showSetting === false
+  )
   const [
     shouldShowSettings,
     { setTrue: openSettings, setFalse: closeSettings }
@@ -96,17 +100,22 @@ const KeyViz = () => {
   const { t } = useTranslation()
 
   const enabled = config?.auto_collection_disabled !== true
+  const canFetchHeatmap = shouldFetchKeyVizHeatmap({
+    configLoaded,
+    autoCollectionDisabled: config?.auto_collection_disabled
+  })
 
   const updateServiceStatus = useMemoizedFn(async function () {
     if (ctx?.cfg?.showSetting === false) {
+      setConfigLoaded(true)
       return
     }
     try {
       setLoading(true)
-      const resp = await ctx!.ds.keyvisualConfigGet()
-      const config = resp.data
-      setConfig(config)
+      const nextConfig = await loadKeyVizConfig(ctx!.ds)
+      if (nextConfig) setConfig(nextConfig)
     } finally {
+      setConfigLoaded(true)
       setLoading(false)
     }
   })
@@ -175,33 +184,34 @@ const KeyViz = () => {
   }, [autoRefreshSeconds])
 
   useChange(() => {
-    if (enabled) {
+    if (canFetchHeatmap) {
       updateHeatmap()
     }
-  }, [config, getSelection(), getDateRange(), getMetricType()])
+  }, [canFetchHeatmap, getSelection(), getDateRange(), getMetricType()])
 
-  const disabledPage = isLoading ? null : (
-    <Result
-      title={t('keyviz.settings.disabled_result.title')}
-      subTitle={t('keyviz.settings.disabled_result.sub_title')}
-      extra={
-        <Space>
-          <Button type="primary" onClick={openSettings}>
-            {t('keyviz.settings.open_setting')}
-          </Button>
-          {!isDistro() && (
-            <Button
-              onClick={() => {
-                window.open(t('keyviz.settings.help_url'), '_blank')
-              }}
-            >
-              {t('keyviz.settings.help')}
+  const disabledPage =
+    !configLoaded || isLoading ? null : (
+      <Result
+        title={t('keyviz.settings.disabled_result.title')}
+        subTitle={t('keyviz.settings.disabled_result.sub_title')}
+        extra={
+          <Space>
+            <Button type="primary" onClick={openSettings}>
+              {t('keyviz.settings.open_setting')}
             </Button>
-          )}
-        </Space>
-      }
-    />
-  )
+            {!isDistro() && (
+              <Button
+                onClick={() => {
+                  window.open(t('keyviz.settings.help_url'), '_blank')
+                }}
+              >
+                {t('keyviz.settings.help')}
+              </Button>
+            )}
+          </Space>
+        }
+      />
+    )
 
   const mainPart = !enabled
     ? disabledPage

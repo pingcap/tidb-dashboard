@@ -218,38 +218,8 @@ func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 		}
-		// An older NGM can be upgraded while the tokenless target is cached.
-		if c.Request.Method == http.MethodGet {
-			proxy.Transport = refreshReadToken{proxy.Transport, target, func() (ngmTarget, error) {
-				n.ngmTargetCache.Store(&ngmTargetCacheEntity{})
-				return n.getNgmTargetFromCache()
-			}}
-		}
 		proxy.ServeHTTP(c.Writer, c.Request)
 	}
-}
-
-// A restart can change the token while the same endpoint is still cached.
-// Retry once, only for a bodyless read against that same instance.
-type refreshReadToken struct {
-	http.RoundTripper
-	target  ngmTarget
-	refresh func() (ngmTarget, error)
-}
-
-func (t refreshReadToken) RoundTrip(req *http.Request) (*http.Response, error) {
-	resp, err := t.RoundTripper.RoundTrip(req)
-	if err != nil || resp.StatusCode != http.StatusUnauthorized || req.Method != http.MethodGet || (req.Body != nil && req.Body != http.NoBody) {
-		return resp, err
-	}
-	fresh, err := t.refresh()
-	if err != nil || fresh.address != t.target.address || fresh.dashboardAuthToken == "" || fresh.dashboardAuthToken == t.target.dashboardAuthToken {
-		return resp, nil
-	}
-	_ = resp.Body.Close()
-	retry := req.Clone(req.Context())
-	retry.Header.Set(ngmDashboardAuthHeader, fresh.dashboardAuthToken)
-	return t.RoundTripper.RoundTrip(retry)
 }
 
 func (n *NgmProxy) modifyNgmResponse(response *http.Response) error {

@@ -82,32 +82,3 @@ func TestModifyNgmResponse(t *testing.T) {
 		require.Equal(t, cacheAt, proxy.ngmTargetCache.Load().(*ngmTargetCacheEntity).cacheAt)
 	})
 }
-
-func TestRefreshReadToken(t *testing.T) {
-	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get(ngmDashboardAuthHeader) != "new" {
-			w.WriteHeader(401)
-		}
-	}))
-	defer s.Close()
-	old := ngmTarget{address: s.URL, dashboardAuthToken: "old"}
-	for _, tc := range []struct {
-		method, addr, token string
-		want                int
-	}{
-		{"GET", s.URL, "new", 200}, {"GET", s.URL, "old", 401}, {"GET", "other", "new", 401}, {"GET", s.URL, "", 401}, {"POST", s.URL, "new", 401},
-	} {
-		tr := refreshReadToken{s.Client().Transport, old, func() (ngmTarget, error) {
-			require.Equal(t, http.MethodGet, tc.method)
-			return ngmTarget{address: tc.addr, dashboardAuthToken: tc.token}, nil
-		}}
-		req, err := http.NewRequest(tc.method, s.URL, nil)
-		require.NoError(t, err)
-		req.Header.Set(ngmDashboardAuthHeader, "old")
-		resp, err := tr.RoundTrip(req)
-		require.NoError(t, err)
-		require.NoError(t, resp.Body.Close())
-		require.Equal(t, tc.want, resp.StatusCode)
-		require.Equal(t, "old", req.Header.Get(ngmDashboardAuthHeader))
-	}
-}

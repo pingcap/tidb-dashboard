@@ -17,7 +17,9 @@ import (
 
 	"github.com/go-resty/resty/v2"
 	"github.com/joomcode/errorx"
+	"github.com/pingcap/log"
 	"go.uber.org/fx"
+	"go.uber.org/zap"
 	"golang.org/x/oauth2"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
@@ -417,6 +419,8 @@ func (s *Service) NewSessionFromOAuthExchange(redirectURL string, code string, c
 		// This is likely not a configuration error
 		return nil, err
 	}
+
+	log.Info("New session via SSO", zap.Any("userinfo", info))
 
 	u, err := s.newSessionFromImpersonation(info, tokens.IDToken)
 	if err != nil {

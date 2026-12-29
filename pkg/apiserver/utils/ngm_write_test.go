@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,7 +16,6 @@ import (
 	"github.com/pingcap/log"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.etcd.io/etcd/api/v3/mvccpb"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -114,45 +112,6 @@ func TestNGMActor(t *testing.T) {
 	u.AuditSubject = ""
 	_, ok = auditActor(u)
 	require.False(t, ok)
-}
-
-type upgradedNGM struct {
-	clientv3.KV
-	address string
-}
-
-func (n upgradedNGM) Get(context.Context, string, ...clientv3.OpOption) (*clientv3.GetResponse, error) {
-	prefix := "/topology/ng-monitoring/" + n.address
-	return &clientv3.GetResponse{Kvs: []*mvccpb.KeyValue{
-		{Key: []byte(prefix + "/info"), Value: []byte(`{"dashboard_auth":{"scheme":"token-v1","token":"new","config_write":"grant-v1"}}`)},
-		{Key: []byte(prefix + "/ttl"), Value: []byte("1")},
-	}}, nil
-}
-
-func TestReadAcrossLegacyNGMUpgrade(t *testing.T) {
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "/config", r.URL.Path)
-		if calls.Add(1) == 1 {
-			assert.Empty(t, r.Header.Get(ngmDashboardAuthHeader))
-			w.WriteHeader(http.StatusUnauthorized)
-			return
-		}
-		assert.Equal(t, "new", r.Header.Get(ngmDashboardAuthHeader))
-		w.WriteHeader(http.StatusNoContent)
-	}))
-	defer server.Close()
-	n := &NgmProxy{lifecycleCtx: context.Background(), etcdClient: &clientv3.Client{
-		KV: upgradedNGM{address: strings.TrimPrefix(server.URL, "http://")},
-	}}
-	// The legacy target in the five-second cache has no dashboard_auth.
-	n.ngmTargetCache.Store(&ngmTargetCacheEntity{cacheAt: time.Now(), target: ngmTarget{address: server.URL}})
-	router := gin.New()
-	router.GET("/config", n.Route("/config"))
-	w := httptest.NewRecorder()
-	router.ServeHTTP(w, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/config", nil))
-	require.Equal(t, http.StatusNoContent, w.Code)
-	require.EqualValues(t, 2, calls.Load())
 }
 
 func TestConfigAuditOnAbort(t *testing.T) {

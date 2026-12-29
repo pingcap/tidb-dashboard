@@ -9,6 +9,7 @@ import (
 	"time"
 	"unsafe"
 
+	"github.com/google/uuid"
 	"github.com/joomcode/errorx"
 	"github.com/vmihailenco/msgpack/v5"
 	"go.uber.org/fx"
@@ -67,6 +68,7 @@ func (s *Service) NewSessionFromSharingCode(codeInHex string) *utils.SessionUser
 	}
 
 	shared.Session.SharedSessionExpireAt = shared.ExpireAt
+	shared.Session.SharedAuditID = uuid.NewString()
 	shared.Session.DisplayName = fmt.Sprintf("Shared from %s", shared.Session.DisplayName)
 	shared.Session.IsShareable = false
 	if shared.RevokeWritePriv {

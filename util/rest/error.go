@@ -78,16 +78,12 @@ func ErrorHandlerFn() gin.HandlerFunc {
 			return
 		}
 
-		statusCode := c.Writer.Status()
-		if statusCode == http.StatusOK {
-			// Change the status code if it is not specified.
-			statusCode = extractHTTPCodeFromError(err.Err)
-		}
+		statusCode := ResponseStatus(c)
 
 		errResponse := NewErrorResponse(err.Err)
 
 		log.Warn("Error when handling request",
-			zap.String("uri", c.Request.RequestURI),
+			zap.String("uri", c.Request.URL.EscapedPath()),
 			zap.String("remoteAddr", c.Request.RemoteAddr),
 			zap.String("errorCode", errResponse.Code),
 			zap.String("errorMessage", errResponse.Message),
@@ -95,4 +91,12 @@ func ErrorHandlerFn() gin.HandlerFunc {
 		)
 		c.AbortWithStatusJSON(statusCode, errResponse)
 	}
+}
+
+// ResponseStatus also works for audit handlers that finish before ErrorHandlerFn.
+func ResponseStatus(c *gin.Context) int {
+	if err := c.Errors.Last(); err != nil && c.Writer.Size() <= 0 && c.Writer.Status() == http.StatusOK {
+		return extractHTTPCodeFromError(err.Err)
+	}
+	return c.Writer.Status()
 }

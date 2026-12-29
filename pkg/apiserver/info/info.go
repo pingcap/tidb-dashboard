@@ -3,7 +3,6 @@
 package info
 
 import (
-	"context"
 	"net/http"
 	"sort"
 	"strings"
@@ -11,7 +10,7 @@ import (
 	"github.com/Masterminds/semver"
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
-	clientv3 "go.etcd.io/etcd/client/v3"
+
 	"go.uber.org/fx"
 
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
@@ -19,7 +18,7 @@ import (
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 	"github.com/pingcap/tidb-dashboard/pkg/dbstore"
 	"github.com/pingcap/tidb-dashboard/pkg/tidb"
-	"github.com/pingcap/tidb-dashboard/pkg/utils/topology"
+
 	"github.com/pingcap/tidb-dashboard/pkg/utils/version"
 	"github.com/pingcap/tidb-dashboard/util/featureflag"
 	"github.com/pingcap/tidb-dashboard/util/rest"
@@ -27,30 +26,16 @@ import (
 
 type ServiceParams struct {
 	fx.In
-	EtcdClient   *clientv3.Client
+	NgmProxy     *utils.NgmProxy
 	Config       *config.Config
 	LocalStore   *dbstore.DB
 	TiDBClient   *tidb.Client
 	FeatureFlags *featureflag.Registry
 }
 
-type Service struct {
-	params       ServiceParams
-	lifecycleCtx context.Context
-}
+type Service struct{ params ServiceParams }
 
-func NewService(lc fx.Lifecycle, p ServiceParams) *Service {
-	s := &Service{params: p}
-
-	lc.Append(fx.Hook{
-		OnStart: func(ctx context.Context) error {
-			s.lifecycleCtx = ctx
-			return nil
-		},
-	})
-
-	return s
-}
+func NewService(p ServiceParams) *Service { return &Service{params: p} }
 
 func RegisterRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
 	endpoint := r.Group("/info")
@@ -95,8 +80,7 @@ func (s *Service) infoHandler(c *gin.Context) {
 	ngmState := utils.NgmStateNotSupported
 	if constraint.Check(v) {
 		ngmState = utils.NgmStateNotStarted
-		addr, err := topology.FetchNgMonitoringTopology(s.lifecycleCtx, s.params.EtcdClient)
-		if err == nil && addr != "" {
+		if s.params.NgmProxy.Available() {
 			ngmState = utils.NgmStateStarted
 		}
 	}

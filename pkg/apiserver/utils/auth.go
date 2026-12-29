@@ -25,7 +25,9 @@ type SessionUser struct {
 	// This field is used to invalidate outdated sessions after schema change.
 	Version int
 
-	DisplayName string
+	DisplayName   string
+	AuditSubject  string `json:",omitempty"`
+	SharedAuditID string `msgpack:"-" json:",omitempty"`
 
 	HasTiDBAuth  bool
 	TiDBUsername string

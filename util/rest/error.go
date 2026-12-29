@@ -87,7 +87,7 @@ func ErrorHandlerFn() gin.HandlerFunc {
 		errResponse := NewErrorResponse(err.Err)
 
 		log.Warn("Error when handling request",
-			zap.String("uri", c.Request.RequestURI),
+			zap.String("uri", c.FullPath()),
 			zap.String("remoteAddr", c.Request.RemoteAddr),
 			zap.String("errorCode", errResponse.Code),
 			zap.String("errorMessage", errResponse.Message),

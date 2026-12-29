@@ -16,6 +16,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/vmihailenco/msgpack/v5"
 
+	"github.com/pingcap/tidb-dashboard/pkg/apiserver/internal/authtest"
+	"github.com/pingcap/tidb-dashboard/pkg/apiserver/user"
 	"github.com/pingcap/tidb-dashboard/pkg/apiserver/utils"
 	"github.com/pingcap/tidb-dashboard/util/cryptoutil"
 	"github.com/pingcap/tidb-dashboard/util/rest"
@@ -150,4 +152,28 @@ func TestRejectLegacySharingCodes(t *testing.T) {
 	require.NotNil(t, session)
 	require.Equal(t, current.SSOConfigRevision, session.SSOConfigRevision)
 	require.False(t, session.IsShareable)
+}
+
+func TestShareResponseHeaders(t *testing.T) {
+	auth := authtest.New(t)
+	r := gin.New()
+	r.Use(user.AuditRequest, rest.ErrorHandlerFn())
+	registerRouter(r.Group("/dashboard/api"), auth, NewService())
+	for _, shareable := range []bool{true, false} {
+		token := authtest.Token(t, auth, utils.SessionUser{IsShareable: shareable})
+		req := httptest.NewRequest(http.MethodPost, "/dashboard/api/user/share/code", strings.NewReader(`{"expire_in_sec":60}`))
+		req.Header.Set("Authorization", "Bearer "+token)
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		require.Equal(t, "no-store", res.Header().Get("Cache-Control"))
+		require.Equal(t, "no-referrer", res.Header().Get("Referrer-Policy"))
+		if !shareable {
+			require.Equal(t, http.StatusForbidden, res.Code)
+			continue
+		}
+		require.Equal(t, http.StatusOK, res.Code)
+		var response ShareResponse
+		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &response))
+		require.NotEmpty(t, response.Code)
+	}
 }

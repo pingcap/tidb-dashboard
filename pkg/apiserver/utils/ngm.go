@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
 	"sync/atomic"
 	"time"
 
@@ -22,6 +23,7 @@ import (
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/fx"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
@@ -87,6 +89,18 @@ const (
 	requestHeader = "X-Ngm-Request-Id"
 )
 
+// Keep privileged events at INFO even when the application filters ordinary
+// INFO logs. Reuse the configured sink without changing the global log level.
+func logAdminAudit(message string, fields ...zap.Field) {
+	logger := log.L()
+	entry := logger.Check(zap.InfoLevel, message)
+	if entry == nil {
+		entry = entry.AddCore(zapcore.Entry{Time: time.Now(), Level: zap.InfoLevel, Message: message}, logger.Core())
+		entry.ErrorOutput = zapcore.AddSync(os.Stderr)
+	}
+	entry.Write(fields...)
+}
+
 // AuditConfigWrite runs before authentication so rejected attempts are included.
 func AuditConfigWrite(c *gin.Context) {
 	id := uuid.NewString()
@@ -105,7 +119,7 @@ func AuditConfigWrite(c *gin.Context) {
 		if !completed && !c.Writer.Written() {
 			status = http.StatusInternalServerError
 		}
-		log.Info("NGM configuration request", zap.String("request_id", id), zap.String("actor", actor),
+		logAdminAudit("NGM configuration request", zap.String("request_id", id), zap.String("actor", actor),
 			zap.String("sql_account", account), zap.Bool("forwarded", c.GetBool("ngm.forwarded")), zap.Int("status", status),
 			zap.Bool("interrupted", !completed), zap.Bool("failed", !completed || len(c.Errors) > 0 || status >= 400))
 	}()
@@ -204,7 +218,8 @@ func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 			TLSHandshakeTimeout:   10 * time.Second,
 			ExpectContinueTimeout: 1 * time.Second,
 		}
-		if c.Request.Method == http.MethodGet && target.dashboardAuthToken != "" {
+		// An older NGM can be upgraded while the tokenless target is cached.
+		if c.Request.Method == http.MethodGet {
 			proxy.Transport = refreshReadToken{proxy.Transport, target, func() (ngmTarget, error) {
 				n.ngmTargetCache.Store(&ngmTargetCacheEntity{})
 				return n.getNgmTargetFromCache()

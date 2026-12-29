@@ -1,11 +1,10 @@
-const os = require('os')
 const path = require('path')
 const fs = require('fs-extra')
 const chalk = require('chalk')
 const { watch } = require('chokidar')
 
 const { start } = require('live-server')
-const { createProxyMiddleware } = require('http-proxy-middleware')
+const { createDevServerParams } = require('./dev-middleware')
 
 const { build } = require('esbuild')
 const postCssPlugin = require('@baurine/esbuild-plugin-postcss3')
@@ -23,30 +22,6 @@ const envFile = isDev ? './.env.development' : './.env.production'
 require('dotenv').config({ path: path.resolve(process.cwd(), envFile) })
 
 const outDir = 'dist'
-
-const dashboardApiPrefix =
-  process.env.REACT_APP_DASHBOARD_API_URL || 'http://127.0.0.1:12333'
-const devServerPort = process.env.PORT
-const devServerParams = {
-  port: devServerPort,
-  root: outDir,
-  open: '/dashboard',
-  // Set base URL
-  // https://github.com/tapio/live-server/issues/287 - How can I serve from a base URL?
-  proxy: [['/dashboard', `http://127.0.0.1:${devServerPort}`]],
-  middleware: isDev && [
-    function (req, _res, next) {
-      if (/\/dashboard\/api\/diagnose\/reports\/\S+\/detail/.test(req.url)) {
-        req.url = '/diagnoseReport.html'
-      }
-      next()
-    },
-    createProxyMiddleware('/dashboard/api/diagnose/reports/*/data.js', {
-      target: dashboardApiPrefix,
-      changeOrigin: true
-    })
-  ]
-}
 
 function genDefine() {
   const define = {}
@@ -183,7 +158,8 @@ async function main() {
     builder.rebuild().catch((err) => console.log(err))
   }
 
-  if (isDev) {
+  const devServerParams = createDevServerParams(isDev, process.env, outDir)
+  if (devServerParams) {
     start(devServerParams)
 
     watch(`src/**/*`, { ignoreInitial: true }).on('all', () => {

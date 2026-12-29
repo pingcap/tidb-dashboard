@@ -19,9 +19,9 @@ func registerRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
 	endpoint.GET("/auth_url", s.getAuthURLHandler)
 	endpoint.Use(auth.MWAuthRequired())
 	endpoint.GET("/impersonations/list", s.listImpersonationHandler)
-	endpoint.POST("/impersonation", requireSQLManagement(), s.createImpersonationHandler)
+	endpoint.POST("/impersonation", user.AuditAction("sso.impersonation"), requireSQLManagement(), s.createImpersonationHandler)
 	endpoint.GET("/config", s.getConfig)
-	endpoint.PUT("/config", requireSQLManagement(), s.setConfig)
+	endpoint.PUT("/config", user.AuditAction("sso.config"), requireSQLManagement(), s.setConfig)
 }
 
 func requireSQLManagement() gin.HandlerFunc {

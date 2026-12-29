@@ -271,6 +271,7 @@ func (s *Service) provideLocals() (*config.Config, http.FileSystem, *keyvisualre
 
 func newAPIHandlerEngine() (apiHandlerEngine *gin.Engine, endpoint *gin.RouterGroup) {
 	apiHandlerEngine = gin.New()
+	apiHandlerEngine.Use(user.AuditRequest)
 	apiHandlerEngine.Use(gin.Recovery())
 	apiHandlerEngine.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiHandlerEngine.Use(rest.ErrorHandlerFn())

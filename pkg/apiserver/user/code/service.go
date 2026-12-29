@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"sync/atomic"
 	"time"
-	"unsafe"
 
 	"github.com/google/uuid"
 	"github.com/joomcode/errorx"
@@ -27,7 +26,12 @@ var (
 const MaxSessionShareExpiry = 30 * 24 * time.Hour
 
 type Service struct {
-	sharingSecret *[32]byte
+	state atomic.Pointer[sharingState]
+}
+
+type sharingState struct {
+	secret   *[32]byte
+	revision string
 }
 
 type sharedSession struct {
@@ -37,9 +41,9 @@ type sharedSession struct {
 }
 
 func NewService() *Service {
-	return &Service{
-		sharingSecret: cryptoutil.NewKey(),
-	}
+	service := &Service{}
+	service.ResetEncryptionKey()
+	return service
 }
 
 var Module = fx.Options(
@@ -53,7 +57,8 @@ func (s *Service) NewSessionFromSharingCode(codeInHex string) *utils.SessionUser
 		return nil
 	}
 
-	b, err := cryptoutil.Decrypt(encrypted, s.loadShareingSecret())
+	state := s.state.Load()
+	b, err := cryptoutil.Decrypt(encrypted, state.secret)
 	if err != nil {
 		return nil
 	}
@@ -68,6 +73,7 @@ func (s *Service) NewSessionFromSharingCode(codeInHex string) *utils.SessionUser
 	}
 
 	shared.Session.SharedSessionExpireAt = shared.ExpireAt
+	shared.Session.SharedSessionRevision = state.revision
 	shared.Session.SharedAuditID = uuid.NewString()
 	shared.Session.DisplayName = fmt.Sprintf("Shared from %s", shared.Session.DisplayName)
 	shared.Session.IsShareable = false
@@ -109,11 +115,16 @@ func (s *Service) SharingCodeFromSession(session *utils.SessionUser, expireIn ti
 }
 
 func (s *Service) ResetEncryptionKey() {
-	//nolint:gosec // Using unsafe is necessary because atomic pointer operations are required.
-	atomic.StorePointer((*unsafe.Pointer)(unsafe.Pointer(&s.sharingSecret)), unsafe.Pointer(cryptoutil.NewKey()))
+	s.state.Store(&sharingState{
+		secret:   cryptoutil.NewKey(),
+		revision: uuid.NewString(),
+	})
+}
+
+func (service *Service) IsSessionValid(session *utils.SessionUser) bool {
+	return session != nil && session.SharedSessionRevision != "" && session.SharedSessionRevision == service.state.Load().revision
 }
 
 func (s *Service) loadShareingSecret() *[32]byte {
-	//nolint:gosec // Using unsafe is necessary because atomic pointer operations are required.
-	return (*[32]byte)(atomic.LoadPointer((*unsafe.Pointer)(unsafe.Pointer(&s.sharingSecret))))
+	return s.state.Load().secret
 }

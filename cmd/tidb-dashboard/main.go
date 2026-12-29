@@ -234,6 +234,14 @@ func loadDistroStringsRes() {
 	distro.ReplaceGlobal(distroStringsRes)
 }
 
+// Bound header reads without imposing a deadline on long-running downloads.
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           handler,
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+}
+
 func newHTTPMux(uiHandler, apiHandler, swaggerHandler http.Handler) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.Handle("/", http.RedirectHandler(config.UIPathPrefix, http.StatusFound))
@@ -336,7 +344,7 @@ func main() {
 	log.Info(fmt.Sprintf("API:     http://%s/dashboard/api/", net.JoinHostPort(cliConfig.ListenHost, strconv.Itoa(cliConfig.ListenPort))))
 	log.Info(fmt.Sprintf("Swagger: http://%s/dashboard/api/swagger/", net.JoinHostPort(cliConfig.ListenHost, strconv.Itoa(cliConfig.ListenPort))))
 
-	srv := &http.Server{Handler: mux} // nolint:gosec
+	srv := newHTTPServer(mux)
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		if err := srv.Serve(listener); err != http.ErrServerClosed {

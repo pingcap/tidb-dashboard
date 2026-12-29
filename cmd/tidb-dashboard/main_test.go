@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
 )
@@ -110,5 +111,15 @@ func TestPprofServerTimeouts(t *testing.T) {
 	}
 	if server.WriteTimeout != 0 {
 		t.Fatalf("write timeout must remain unrestricted for long-running profiles, got %s", server.WriteTimeout)
+	}
+}
+
+func TestHTTPServerTimeouts(t *testing.T) {
+	server := newHTTPServer(http.NewServeMux())
+	if server.ReadHeaderTimeout != 10*time.Second {
+		t.Fatalf("unexpected header timeout: %s", server.ReadHeaderTimeout)
+	}
+	if server.ReadTimeout != 0 || server.WriteTimeout != 0 {
+		t.Fatal("body reads and long downloads must remain unrestricted")
 	}
 }

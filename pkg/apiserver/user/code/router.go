@@ -15,9 +15,10 @@ import (
 
 func registerRouter(r *gin.RouterGroup, auth *user.AuthService, s *Service) {
 	endpoint := r.Group("/user/share")
-	endpoint.Use(auth.MWAuthRequired())
-	endpoint.POST("/code", user.AuditAction("share.create"), user.SensitiveResponse, auth.MWRequireSharePriv(), s.ShareHandler)
-	endpoint.POST("/revoke", user.AuditAction("share.revoke"), auth.MWRequireSharePriv(), s.RevokeHandler)
+	requireAuth := auth.MWAuthRequired()
+	endpoint.POST("/code", user.SensitiveResponse, requireAuth, user.AuditAction("share.create"),
+		auth.MWRequireSharePriv(), s.ShareHandler)
+	endpoint.POST("/revoke", requireAuth, user.AuditAction("share.revoke"), auth.MWRequireSharePriv(), s.RevokeHandler)
 }
 
 type ShareRequest struct {

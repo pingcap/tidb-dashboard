@@ -159,19 +159,26 @@ func TestShareResponseHeaders(t *testing.T) {
 	r := gin.New()
 	r.Use(user.AuditRequest, rest.ErrorHandlerFn())
 	registerRouter(r.Group("/dashboard/api"), auth, NewService())
-	for _, shareable := range []bool{true, false} {
-		token := authtest.Token(t, auth, utils.SessionUser{IsShareable: shareable})
+	for _, tc := range []struct {
+		token string
+		want  int
+	}{
+		{"", http.StatusUnauthorized},
+		{authtest.Token(t, auth, utils.SessionUser{}), http.StatusForbidden},
+		{authtest.Token(t, auth, utils.SessionUser{IsShareable: true}), http.StatusOK},
+	} {
 		req := httptest.NewRequest(http.MethodPost, "/dashboard/api/user/share/code", strings.NewReader(`{"expire_in_sec":60}`))
-		req.Header.Set("Authorization", "Bearer "+token)
+		if tc.token != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+		}
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, req)
+		require.Equal(t, tc.want, res.Code)
 		require.Equal(t, "no-store", res.Header().Get("Cache-Control"))
 		require.Equal(t, "no-referrer", res.Header().Get("Referrer-Policy"))
-		if !shareable {
-			require.Equal(t, http.StatusForbidden, res.Code)
+		if tc.want != http.StatusOK {
 			continue
 		}
-		require.Equal(t, http.StatusOK, res.Code)
 		var response ShareResponse
 		require.NoError(t, json.Unmarshal(res.Body.Bytes(), &response))
 		require.NotEmpty(t, response.Code)

@@ -32,6 +32,7 @@ export interface IKeyVizDataSource {
 export interface IKeyVizConfig {
   showHelp?: boolean
   showSetting?: boolean
+  dateRangeOptions?: number[]
 }
 
 export interface IKeyVizContext {

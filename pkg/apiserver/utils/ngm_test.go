@@ -33,7 +33,7 @@ func TestPrepareNgmProxyRequest(t *testing.T) {
 			prepareNgmProxyRequest(request, tc.token)
 
 			require.Empty(t, request.Header.Get("Authorization"))
-			require.Equal(t, "dashboard_session=session-value", request.Header.Get("Cookie"))
+			require.Empty(t, request.Header.Get("Cookie"))
 			require.Equal(t, "application/json", request.Header.Get("Content-Type"))
 			require.Equal(t, "request-id", request.Header.Get("X-Request-ID"))
 			require.Equal(t, tc.expectedToken, request.Header.Get(ngmDashboardAuthHeader))

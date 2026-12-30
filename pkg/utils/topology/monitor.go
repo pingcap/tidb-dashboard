@@ -57,6 +57,7 @@ const ngMonitoringDashboardAuthScheme = "token-v1"
 type NgMonitoringTopology struct {
 	Address            string
 	DashboardAuthToken string
+	ConfigWrite        string
 }
 
 type ngMonitoringServerInfo struct {
@@ -64,8 +65,9 @@ type ngMonitoringServerInfo struct {
 }
 
 type ngMonitoringDashboardAuth struct {
-	Scheme string `json:"scheme"`
-	Token  string `json:"token"`
+	ConfigWrite string `json:"config_write,omitempty"`
+	Scheme      string `json:"scheme"`
+	Token       string `json:"token"`
 }
 
 func FetchNgMonitoringTopology(ctx context.Context, etcdClient *clientv3.Client) (string, error) {
@@ -142,14 +144,15 @@ func parseNgMonitoringTopology(kvs []*mvccpb.KeyValue) (*NgMonitoringTopology, e
 			// 	return "", ErrInstanceNotAlive.NewWithNoMessage()
 			// }
 			serverInfo := serverInfoByAddress[keyParts[0]]
-			dashboardAuthToken := ""
+			var dashboardAuthToken, configWrite string
 			if serverInfo.DashboardAuth != nil {
 				if serverInfo.DashboardAuth.Scheme != ngMonitoringDashboardAuthScheme || serverInfo.DashboardAuth.Token == "" {
 					return nil, ErrInvalidTopologyData.New("unsupported or incomplete NgMonitoring dashboard authentication info")
 				}
 				dashboardAuthToken = serverInfo.DashboardAuth.Token
+				configWrite = serverInfo.DashboardAuth.ConfigWrite
 			}
-			return &NgMonitoringTopology{Address: keyParts[0], DashboardAuthToken: dashboardAuthToken}, nil
+			return &NgMonitoringTopology{Address: keyParts[0], DashboardAuthToken: dashboardAuthToken, ConfigWrite: configWrite}, nil
 		}
 	}
 	return nil, nil

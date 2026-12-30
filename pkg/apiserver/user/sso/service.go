@@ -208,6 +208,7 @@ func (s *Service) newSessionFromImpersonation(userInfo *oAuthUserInfo, idToken s
 		TiDBUsername:      userName,
 		TiDBPassword:      password,
 		DisplayName:       userInfo.Email,
+		AuditSubject:      userInfo.Subject,
 		IsShareable:       true,
 		IsWriteable:       writeable && !dc.SSO.CoreConfig.IsReadOnly,
 		OIDCIDToken:       idToken,

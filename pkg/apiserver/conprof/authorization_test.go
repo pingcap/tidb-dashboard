@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -38,5 +39,12 @@ func TestConprofReadOnlyActionToken(t *testing.T) {
 		payload, err := utils.ParseJWTString("conprof", response.Body.String())
 		require.NoError(t, err)
 		require.Equal(t, query, payload)
+
+		update := httptest.NewRequest(http.MethodPost, "/api/continuous_profiling/config", strings.NewReader(`{"continuous_profiling":{"enable":false}}`))
+		update.Header.Set("Authorization", "Bearer "+token)
+		update.Header.Set("Content-Type", "application/json")
+		denied := httptest.NewRecorder()
+		engine.ServeHTTP(denied, update)
+		require.Equal(t, http.StatusForbidden, denied.Code)
 	}
 }

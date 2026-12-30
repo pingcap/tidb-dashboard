@@ -74,6 +74,7 @@ func (s *Service) NewSessionFromSharingCode(codeInHex string) *utils.SessionUser
 
 	shared.Session.SharedSessionExpireAt = shared.ExpireAt
 	shared.Session.SharedSessionRevision = state.revision
+	shared.Session.SharedAuditID = uuid.NewString()
 	shared.Session.DisplayName = fmt.Sprintf("Shared from %s", shared.Session.DisplayName)
 	shared.Session.IsShareable = false
 	if shared.RevokeWritePriv {

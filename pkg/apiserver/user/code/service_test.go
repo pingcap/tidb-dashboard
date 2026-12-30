@@ -195,6 +195,11 @@ func TestSharingRevocation(test *testing.T) {
 	require.NotNil(test, session)
 	require.True(test, service.IsSessionValid(session))
 	require.NotEmpty(test, session.SharedSessionRevision)
+	require.NotEmpty(test, session.SharedAuditID)
+	another := service.NewSessionFromSharingCode(*oldCode)
+	require.NotNil(test, another)
+	require.Equal(test, session.SharedSessionRevision, another.SharedSessionRevision)
+	require.NotEqual(test, session.SharedAuditID, another.SharedAuditID)
 	require.Empty(test, original.SharedSessionRevision)
 
 	payload, err := json.Marshal(session)
@@ -202,6 +207,7 @@ func TestSharingRevocation(test *testing.T) {
 	var restored utils.SessionUser
 	require.NoError(test, json.Unmarshal(payload, &restored))
 	require.True(test, service.IsSessionValid(&restored))
+	require.Equal(test, session.SharedAuditID, restored.SharedAuditID)
 	require.False(test, service.IsSessionValid(nil))
 	require.False(test, service.IsSessionValid(&utils.SessionUser{}))
 	require.False(test, NewService().IsSessionValid(&restored))
@@ -209,6 +215,7 @@ func TestSharingRevocation(test *testing.T) {
 	service.ResetEncryptionKey()
 	require.Nil(test, service.NewSessionFromSharingCode(*oldCode))
 	require.False(test, service.IsSessionValid(session))
+	require.False(test, service.IsSessionValid(another))
 	require.False(test, service.IsSessionValid(&restored))
 	freshCode := service.SharingCodeFromSession(original, time.Hour, true)
 	require.NotNil(test, freshCode)

@@ -3,19 +3,28 @@
 package utils
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/joomcode/errorx"
+	"github.com/pingcap/log"
 	clientv3 "go.etcd.io/etcd/client/v3"
 	"go.uber.org/fx"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"golang.org/x/sync/singleflight"
 
 	"github.com/pingcap/tidb-dashboard/pkg/config"
@@ -44,6 +53,7 @@ const (
 type ngmTarget struct {
 	address            string
 	dashboardAuthToken string
+	configWrite        string
 }
 
 type ngmTargetCacheEntity struct {
@@ -75,8 +85,95 @@ func NewNgmProxy(lc fx.Lifecycle, etcdClient *clientv3.Client, config *config.Co
 	return s, nil
 }
 
+const (
+	actorHeader   = "X-Ngm-Actor"
+	requestHeader = "X-Ngm-Request-Id"
+)
+
+// Keep privileged events at INFO even when the application filters ordinary
+// INFO logs. Reuse the configured sink without changing the global log level.
+func logAdminAudit(message string, fields ...zap.Field) {
+	logger := log.L()
+	entry := logger.Check(zap.InfoLevel, message)
+	if entry == nil {
+		entry = entry.AddCore(zapcore.Entry{Time: time.Now(), Level: zap.InfoLevel, Message: message}, logger.Core())
+		entry.ErrorOutput = zapcore.AddSync(os.Stderr)
+	}
+	entry.Write(fields...)
+}
+
+// AuditConfigWrite runs before authentication so rejected attempts are included.
+func AuditConfigWrite(c *gin.Context) {
+	id := uuid.NewString()
+	c.Set(requestHeader, id)
+	completed := false
+	defer func() {
+		// The reverse proxy can abort a partially written response. Retain its
+		// actual wire status, but never report an interrupted write as success.
+		user := GetSession(c)
+		actor, _ := auditActor(user)
+		var account string
+		if user != nil && user.TiDBUsername != "" {
+			account = fmt.Sprintf("%x", sha256.Sum256([]byte(user.TiDBUsername)))
+		}
+		status := rest.ResponseStatus(c)
+		if !completed && !c.Writer.Written() {
+			status = http.StatusInternalServerError
+		}
+		logAdminAudit("NGM configuration request", zap.String("request_id", id), zap.String("actor", actor),
+			zap.String("sql_account", account), zap.Bool("forwarded", c.GetBool("ngm.forwarded")), zap.Int("status", status),
+			zap.Bool("interrupted", !completed), zap.Bool("failed", !completed || len(c.Errors) > 0 || status >= 400))
+	}()
+	c.Next()
+	completed = true
+}
+
+func auditActor(u *SessionUser) (string, bool) {
+	if u == nil {
+		return "", false
+	}
+	kind, subject := "sql", u.TiDBUsername
+	if u.AuthFrom == AuthTypeSSO || u.SSOConfigRevision != "" {
+		kind, subject = "sso", u.AuditSubject
+		if subject == "" {
+			kind, subject = "sso-legacy", u.DisplayName
+		}
+	}
+	if subject == "" {
+		return "", false
+	}
+	if kind != "sql" {
+		subject = u.SSOConfigRevision + "\x00" + subject
+	}
+	actor := fmt.Sprintf("%s:%x", kind, sha256.Sum256([]byte(subject)))
+	if u.AuthFrom == AuthTypeCode {
+		// The sharing account is not the person using the shared session.
+		if u.SharedAuditID != "" {
+			return "shared-" + actor + ":" + u.SharedAuditID, true
+		}
+		return "legacy-shared-" + actor, true
+	}
+	return actor, true
+}
+
 func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		write := c.Request.Method == http.MethodPost
+		var actor, id string
+		if write {
+			u := GetSession(c)
+			var ok bool
+			actor, ok = auditActor(u)
+			id = c.GetString(requestHeader)
+			if targetPath != "/config" || !ok || !u.IsWriteable || id == "" || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+				c.AbortWithStatus(http.StatusForbidden)
+				return
+			}
+			if !strings.EqualFold(c.ContentType(), "application/json") {
+				c.AbortWithStatus(http.StatusUnsupportedMediaType)
+				return
+			}
+		}
 		target, err := n.getNgmTargetFromCache()
 		if err != nil {
 			rest.Error(c, err)
@@ -86,6 +183,27 @@ func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 		c.Request.URL.Path = targetPath
 		prepareNgmProxyRequest(c.Request, target.dashboardAuthToken)
 
+		if write {
+			if target.configWrite != "" {
+				if target.configWrite != "grant-v1" || target.dashboardAuthToken == "" {
+					c.AbortWithStatus(http.StatusBadGateway)
+					return
+				}
+				body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 64<<10))
+				if err != nil {
+					c.AbortWithStatus(http.StatusRequestEntityTooLarge)
+					return
+				}
+				if err := n.grantConfigWrite(c.Request.Context(), target.dashboardAuthToken, id, actor, body); err != nil {
+					log.Warn("NGM configuration authorization unavailable", zap.String("request_id", id))
+					c.AbortWithStatus(http.StatusServiceUnavailable)
+					return
+				}
+				c.Request.Body = io.NopCloser(bytes.NewReader(body))
+				c.Request.Header.Set(requestHeader, id)
+			}
+			c.Set("ngm.forwarded", true)
+		}
 		ngmURL, _ := url.Parse(target.address)
 		proxy := httputil.NewSingleHostReverseProxy(ngmURL)
 		proxy.ModifyResponse = n.modifyNgmResponse
@@ -119,10 +237,29 @@ func (n *NgmProxy) modifyNgmResponse(response *http.Response) error {
 	return nil
 }
 
+// Only a configuration POST to an upgraded NGM needs this short-lived grant.
+// NGM consumes it with an atomic delete. A failed forward leaves no durable key.
+func (n *NgmProxy) grantConfigWrite(ctx context.Context, token, id, actor string, body []byte) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	lease, err := n.etcdClient.Grant(ctx, 30)
+	if err != nil {
+		return err
+	}
+	key := fmt.Sprintf("/ng-monitoring/config-writes/%x", sha256.Sum256([]byte(token+"\n"+id+"\n"+string(body))))
+	_, err = n.etcdClient.Put(ctx, key, actor, clientv3.WithLease(lease.ID))
+	return err
+}
+
 func prepareNgmProxyRequest(request *http.Request, token string) {
 	// Dashboard authenticates and authorizes the caller before proxying the
 	// request. Do not expose those credentials to another service.
 	request.Header.Del("Authorization")
+	request.Header.Del("Cookie")
+	request.Header.Del(actorHeader)
+	request.Header.Del(requestHeader)
+	request.Header.Del("Idempotency-Key")
+	request.Header.Del("X-Idempotency-Key")
 
 	// Never trust or forward a caller-supplied internal credential.
 	request.Header.Del(ngmDashboardAuthHeader)
@@ -164,6 +301,7 @@ func (n *NgmProxy) resolveNgmTarget() (ngmTarget, error) {
 		return ngmTarget{
 			address:            fmt.Sprintf("http://%s", info.Address),
 			dashboardAuthToken: info.DashboardAuthToken,
+			configWrite:        info.ConfigWrite,
 		}, nil
 	}
 	return ngmTarget{}, ErrNgmNotStart.Wrap(err, "NgMonitoring component is not started")

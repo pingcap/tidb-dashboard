@@ -13,6 +13,7 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -168,7 +169,7 @@ func (n *NgmProxy) Route(targetPath string) gin.HandlerFunc {
 				c.AbortWithStatus(http.StatusForbidden)
 				return
 			}
-			if c.ContentType() != "application/json" {
+			if !strings.EqualFold(c.ContentType(), "application/json") {
 				c.AbortWithStatus(http.StatusUnsupportedMediaType)
 				return
 			}

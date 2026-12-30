@@ -80,6 +80,8 @@ func TestLegacyConfigWrite(t *testing.T) {
 		require.Equal(t, want, w.Code)
 	}
 	send(200, "same-origin", "application/json")
+	send(200, "same-origin", "Application/JSON; charset=UTF-8")
+	send(415, "", "application/jsonp")
 	send(403, "cross-site", "application/json")
 	send(415, "", "text/plain")
 	user.IsWriteable = false
